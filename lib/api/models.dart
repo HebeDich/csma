@@ -304,7 +304,10 @@ class Message {
   final String mediaKind; // image / file
   final String mediaName;
   final DateTime createdAt;
+  bool deliveredWs;
   bool read;
+  // 后端单调送达态：'persisted' / 'delivered' / 'read' / ''
+  final String deliveryStatus;
   // 页面跳转专用：sender_ref="page:<url>" 时解析出 URL/title
   final String pageUrl;
   final String pageTitle;
@@ -327,7 +330,9 @@ class Message {
     this.mediaKind = '',
     this.mediaName = '',
     required this.createdAt,
+    this.deliveredWs = false,
     this.read = false,
+    this.deliveryStatus = '',
     this.pageUrl = '',
     this.pageTitle = '',
     this.clientId,
@@ -349,7 +354,9 @@ class Message {
     String? mediaKind,
     String? mediaName,
     DateTime? createdAt,
+    bool? deliveredWs,
     bool? read,
+    String? deliveryStatus,
     String? pageUrl,
     String? pageTitle,
     String? clientId,
@@ -370,7 +377,9 @@ class Message {
       mediaKind: mediaKind ?? this.mediaKind,
       mediaName: mediaName ?? this.mediaName,
       createdAt: createdAt ?? this.createdAt,
+      deliveredWs: deliveredWs ?? this.deliveredWs,
       read: read ?? this.read,
+      deliveryStatus: deliveryStatus ?? this.deliveryStatus,
       pageUrl: pageUrl ?? this.pageUrl,
       pageTitle: pageTitle ?? this.pageTitle,
       clientId: clientId ?? this.clientId,
@@ -418,7 +427,9 @@ class Message {
       mediaKind: pickStr(j['media_kind']),
       mediaName: pickStr(j['media_name']),
       createdAt: _parseDate(j['created_at']),
-      read: j['read'] == true,
+      deliveredWs: j['delivered_ws'] == true || j['status'] == 'delivered' || j['status'] == 'read',
+      read: j['read'] == true || j['status'] == 'read',
+      deliveryStatus: j['status']?.toString() ?? '',
       pageUrl: pageUrl,
       pageTitle: pageTitle,
       recalled: j['recalled'] == true,
@@ -442,7 +453,11 @@ class Message {
         'media_kind': mediaKind,
         'media_name': mediaName,
         'created_at': createdAt.toIso8601String(),
+        'delivered_ws': deliveredWs,
         'read': read,
+        'status': effectiveStatus == 'sending' || effectiveStatus == 'failed'
+            ? ''
+            : effectiveStatus,
         'recalled': recalled,
         'ai_name': aiName,
         'ai_avatar': aiAvatar,
@@ -460,6 +475,32 @@ class Message {
       !recalled &&
       sendStatus == 'sent' &&
       DateTime.now().difference(createdAt).inSeconds <= 120;
+
+  /// 单调送达态，对齐 Web 端 admin/src/modules/messageState.js：
+  /// failed < sending < persisted < delivered < read
+  String get effectiveStatus {
+    if (sendStatus == 'failed') return 'failed';
+    if (sendStatus == 'sending') return 'sending';
+    if (read || deliveryStatus == 'read') return 'read';
+    if (deliveredWs || deliveryStatus == 'delivered') return 'delivered';
+    return 'persisted';
+  }
+
+  String get deliveryStatusLabel {
+    switch (effectiveStatus) {
+      case 'sending':
+        return '发送中…';
+      case 'failed':
+        return '未发送 · 点击重发';
+      case 'delivered':
+        return '已送达';
+      case 'read':
+        return '已读';
+      case 'persisted':
+      default:
+        return '已发送';
+    }
+  }
 }
 
 class ConvListPage {
@@ -478,6 +519,7 @@ class QuickReply {
   final String title;
   final String content;
   final int sortOrder;
+  final DateTime? updatedAt;
 
   QuickReply({
     required this.id,
@@ -485,6 +527,7 @@ class QuickReply {
     required this.title,
     required this.content,
     this.sortOrder = 0,
+    this.updatedAt,
   });
 
   factory QuickReply.fromJson(Map<String, dynamic> j) => QuickReply(
@@ -495,6 +538,7 @@ class QuickReply {
         sortOrder: j['sort_order'] is int
             ? j['sort_order']
             : int.tryParse(j['sort_order']?.toString() ?? '') ?? 0,
+        updatedAt: _parseNullableDate(j['updated_at']),
       );
 }
 
@@ -574,6 +618,457 @@ DateTime? _parseNullableDate(dynamic v) {
   } catch (_) {
     return null;
   }
+}
+
+int _parseInt(dynamic v, [int fallback = 0]) {
+  if (v is int) return v;
+  if (v is num) return v.toInt();
+  return int.tryParse(v?.toString() ?? '') ?? fallback;
+}
+
+class BatchActionResult {
+  final int visitors;
+  final int conversations;
+  final int messages;
+  final int skipped;
+
+  const BatchActionResult({
+    this.visitors = 0,
+    this.conversations = 0,
+    this.messages = 0,
+    this.skipped = 0,
+  });
+
+  factory BatchActionResult.fromJson(Map<String, dynamic> j) => BatchActionResult(
+        visitors: _parseInt(j['visitors']),
+        conversations: _parseInt(j['conversations']),
+        messages: _parseInt(j['messages']),
+        skipped: _parseInt(j['skipped']),
+      );
+}
+
+class SearchHit {
+  final String messageId;
+  final String convId;
+  final String visitorId;
+  final String identifier;
+  final String sender;
+  final String snippet;
+  final DateTime createdAt;
+
+  SearchHit({
+    required this.messageId,
+    required this.convId,
+    required this.visitorId,
+    this.identifier = '',
+    this.sender = '',
+    this.snippet = '',
+    required this.createdAt,
+  });
+
+  factory SearchHit.fromJson(Map<String, dynamic> j) => SearchHit(
+        messageId: j['message_id']?.toString() ?? '',
+        convId: j['conv_id']?.toString() ?? '',
+        visitorId: j['visitor_id']?.toString() ?? '',
+        identifier: j['identifier']?.toString() ?? '',
+        sender: j['sender']?.toString() ?? '',
+        snippet: j['snippet']?.toString() ?? '',
+        createdAt: _parseDate(j['created_at']),
+      );
+
+  String get displayName => identifier.isNotEmpty
+      ? identifier
+      : '访客 ${visitorId.length >= 6 ? visitorId.substring(0, 6) : visitorId}';
+
+  String get senderLabel {
+    switch (sender) {
+      case 'visitor':
+        return '访客';
+      case 'agent':
+        return '客服';
+      case 'ai':
+        return 'AI';
+      default:
+        return '系统';
+    }
+  }
+}
+
+class RelatedVisitor {
+  final String vid;
+  final String identifier;
+  final String ip;
+  final String country;
+  final String city;
+  final DateTime? lastSeen;
+  final DateTime? firstSeen;
+
+  RelatedVisitor({
+    required this.vid,
+    this.identifier = '',
+    this.ip = '',
+    this.country = '',
+    this.city = '',
+    this.lastSeen,
+    this.firstSeen,
+  });
+
+  factory RelatedVisitor.fromJson(Map<String, dynamic> j) => RelatedVisitor(
+        vid: j['vid']?.toString() ?? j['visitor_id']?.toString() ?? '',
+        identifier: j['identifier']?.toString() ?? '',
+        ip: j['ip']?.toString() ?? '',
+        country: j['country']?.toString() ?? '',
+        city: j['city']?.toString() ?? '',
+        lastSeen: _parseNullableDate(j['last_seen']),
+        firstSeen: _parseNullableDate(j['first_seen']),
+      );
+
+  String get displayName => identifier.isNotEmpty
+      ? identifier
+      : '访客 ${vid.length >= 6 ? vid.substring(0, 6) : vid}';
+
+  String get location {
+    final parts = <String>[];
+    if (country.isNotEmpty) parts.add(country);
+    if (city.isNotEmpty) parts.add(city);
+    return parts.join(' · ');
+  }
+}
+
+class BlockedVisitor {
+  final String visitorId;
+  final String identifier;
+  final String ip;
+  final String reason;
+  final String blockedBy;
+  final DateTime? blockedAt;
+  final bool ipBlocked;
+
+  BlockedVisitor({
+    required this.visitorId,
+    this.identifier = '',
+    this.ip = '',
+    this.reason = '',
+    this.blockedBy = '',
+    this.blockedAt,
+    this.ipBlocked = false,
+  });
+
+  factory BlockedVisitor.fromJson(Map<String, dynamic> j) => BlockedVisitor(
+        visitorId: j['visitor_id']?.toString() ?? '',
+        identifier: j['identifier']?.toString() ?? '',
+        ip: j['ip']?.toString() ?? '',
+        reason: j['reason']?.toString() ?? '',
+        blockedBy: j['blocked_by']?.toString() ?? '',
+        blockedAt: _parseNullableDate(j['blocked_at']),
+        ipBlocked: j['ip_blocked'] == true,
+      );
+
+  String get displayName => identifier.isNotEmpty
+      ? identifier
+      : '访客 ${visitorId.length >= 6 ? visitorId.substring(0, 6) : visitorId}';
+}
+
+class BlockedVisitorPage {
+  final List<BlockedVisitor> items;
+  final int total;
+
+  const BlockedVisitorPage({required this.items, required this.total});
+}
+
+class StatsRange {
+  final int days;
+  final String since;
+  final String until;
+
+  const StatsRange({this.days = 7, this.since = '', this.until = ''});
+
+  factory StatsRange.fromJson(Map<String, dynamic> j) => StatsRange(
+        days: _parseInt(j['days'], 7),
+        since: j['since']?.toString() ?? '',
+        until: j['until']?.toString() ?? '',
+      );
+}
+
+class StatsLive {
+  final int openConversations;
+  final int waitingAgent;
+  final int unreadAgentTotal;
+  final int unreadVisitorTotal;
+  final int onlineVisitors;
+  final int onlineAgents;
+
+  const StatsLive({
+    this.openConversations = 0,
+    this.waitingAgent = 0,
+    this.unreadAgentTotal = 0,
+    this.unreadVisitorTotal = 0,
+    this.onlineVisitors = 0,
+    this.onlineAgents = 0,
+  });
+
+  factory StatsLive.fromJson(Map<String, dynamic> j) => StatsLive(
+        openConversations: _parseInt(j['open_conversations']),
+        waitingAgent: _parseInt(j['waiting_agent']),
+        unreadAgentTotal: _parseInt(j['unread_agent_total']),
+        unreadVisitorTotal: _parseInt(j['unread_visitor_total']),
+        onlineVisitors: _parseInt(j['online_visitors']),
+        onlineAgents: _parseInt(j['online_agents']),
+      );
+}
+
+class StatsTotals {
+  final int conversations;
+  final int visitors;
+  final int repliedConversations;
+  final int engagedConversations;
+  final int closedConversations;
+  final int visitorMessages;
+  final int agentMessages;
+  final int systemMessages;
+  final int totalMessages;
+
+  const StatsTotals({
+    this.conversations = 0,
+    this.visitors = 0,
+    this.repliedConversations = 0,
+    this.engagedConversations = 0,
+    this.closedConversations = 0,
+    this.visitorMessages = 0,
+    this.agentMessages = 0,
+    this.systemMessages = 0,
+    this.totalMessages = 0,
+  });
+
+  factory StatsTotals.fromJson(Map<String, dynamic> j) => StatsTotals(
+        conversations: _parseInt(j['conversations']),
+        visitors: _parseInt(j['visitors']),
+        repliedConversations: _parseInt(j['replied_conversations']),
+        engagedConversations: _parseInt(j['engaged_conversations']),
+        closedConversations: _parseInt(j['closed_conversations']),
+        visitorMessages: _parseInt(j['visitor_messages']),
+        agentMessages: _parseInt(j['agent_messages']),
+        systemMessages: _parseInt(j['system_messages']),
+        totalMessages: _parseInt(j['total_messages']),
+      );
+
+  double get replyRate =>
+      engagedConversations > 0 ? repliedConversations / engagedConversations : 0;
+  double get engageRate =>
+      conversations > 0 ? engagedConversations / conversations : 0;
+  double get closeRate =>
+      conversations > 0 ? closedConversations / conversations : 0;
+}
+
+class StatsDay {
+  final String date;
+  final int conversations;
+  final int visitors;
+  final int visitorMessages;
+  final int agentMessages;
+
+  const StatsDay({
+    required this.date,
+    this.conversations = 0,
+    this.visitors = 0,
+    this.visitorMessages = 0,
+    this.agentMessages = 0,
+  });
+
+  factory StatsDay.fromJson(Map<String, dynamic> j) => StatsDay(
+        date: j['date']?.toString() ?? '',
+        conversations: _parseInt(j['conversations']),
+        visitors: _parseInt(j['visitors']),
+        visitorMessages: _parseInt(j['visitor_messages']),
+        agentMessages: _parseInt(j['agent_messages']),
+      );
+}
+
+class StatsSiteRow {
+  final String site;
+  final int conversations;
+  final int visitors;
+
+  const StatsSiteRow({
+    required this.site,
+    this.conversations = 0,
+    this.visitors = 0,
+  });
+
+  factory StatsSiteRow.fromJson(Map<String, dynamic> j) => StatsSiteRow(
+        site: j['site']?.toString() ?? '',
+        conversations: _parseInt(j['conversations']),
+        visitors: _parseInt(j['visitors']),
+      );
+}
+
+class StatsAgentRow {
+  final int agentId;
+  final String username;
+  final String nickname;
+  final int conversations;
+  final int replied;
+  final int agentMessages;
+
+  const StatsAgentRow({
+    required this.agentId,
+    this.username = '',
+    this.nickname = '',
+    this.conversations = 0,
+    this.replied = 0,
+    this.agentMessages = 0,
+  });
+
+  factory StatsAgentRow.fromJson(Map<String, dynamic> j) => StatsAgentRow(
+        agentId: _parseInt(j['agent_id']),
+        username: j['username']?.toString() ?? '',
+        nickname: j['nickname']?.toString() ?? '',
+        conversations: _parseInt(j['conversations']),
+        replied: _parseInt(j['replied']),
+        agentMessages: _parseInt(j['agent_messages']),
+      );
+
+  String get displayName => nickname.isNotEmpty ? nickname : username;
+}
+
+class StatsData {
+  final StatsRange range;
+  final StatsLive live;
+  final StatsTotals totals;
+  final List<StatsDay> daily;
+  final List<StatsSiteRow> sites;
+  final List<StatsAgentRow> agents;
+  final String serverNow;
+
+  const StatsData({
+    required this.range,
+    required this.live,
+    required this.totals,
+    this.daily = const [],
+    this.sites = const [],
+    this.agents = const [],
+    this.serverNow = '',
+  });
+
+  factory StatsData.fromJson(Map<String, dynamic> j) {
+    final rangeMap = j['range'] is Map ? Map<String, dynamic>.from(j['range'] as Map) : const <String, dynamic>{};
+    final liveMap = j['live'] is Map ? Map<String, dynamic>.from(j['live'] as Map) : const <String, dynamic>{};
+    final totalsMap = j['totals'] is Map ? Map<String, dynamic>.from(j['totals'] as Map) : const <String, dynamic>{};
+    final rawDaily = j['daily'];
+    final rawSites = j['sites'];
+    final rawAgents = j['agents'];
+    return StatsData(
+      range: StatsRange.fromJson(rangeMap),
+      live: StatsLive.fromJson(liveMap),
+      totals: StatsTotals.fromJson(totalsMap),
+      daily: rawDaily is List
+          ? rawDaily.whereType<Map>().map((e) => StatsDay.fromJson(Map<String, dynamic>.from(e))).toList()
+          : const [],
+      sites: rawSites is List
+          ? rawSites.whereType<Map>().map((e) => StatsSiteRow.fromJson(Map<String, dynamic>.from(e))).toList()
+          : const [],
+      agents: rawAgents is List
+          ? rawAgents.whereType<Map>().map((e) => StatsAgentRow.fromJson(Map<String, dynamic>.from(e))).toList()
+          : const [],
+      serverNow: j['server_now']?.toString() ?? '',
+    );
+  }
+}
+
+class KBFromConvPart {
+  final String msgId;
+  final String content;
+  final String sender;
+  final String createdAt;
+  final bool needsReview;
+
+  const KBFromConvPart({
+    required this.msgId,
+    this.content = '',
+    this.sender = 'agent',
+    this.createdAt = '',
+    this.needsReview = false,
+  });
+
+  factory KBFromConvPart.fromJson(Map<String, dynamic> j) => KBFromConvPart(
+        msgId: j['msg_id']?.toString() ?? '',
+        content: j['content']?.toString() ?? '',
+        sender: j['sender']?.toString() ?? 'agent',
+        createdAt: j['created_at']?.toString() ?? '',
+        needsReview: j['needs_review'] == true,
+      );
+}
+
+class KBFromConvItem {
+  final String answerMsgId;
+  final int kbId;
+  final String existingOrigin;
+  final String existingStatus;
+  final String existingQuestion;
+  final String existingAnswer;
+  final bool fromAi;
+  final bool needsReview;
+  final String question;
+  final String answer;
+  final List<KBFromConvPart> answerParts;
+
+  const KBFromConvItem({
+    required this.answerMsgId,
+    this.kbId = 0,
+    this.existingOrigin = '',
+    this.existingStatus = '',
+    this.existingQuestion = '',
+    this.existingAnswer = '',
+    this.fromAi = false,
+    this.needsReview = false,
+    this.question = '',
+    this.answer = '',
+    this.answerParts = const [],
+  });
+
+  factory KBFromConvItem.fromJson(Map<String, dynamic> j) {
+    final rawParts = j['answer_parts'];
+    final parsedParts = rawParts is List && rawParts.isNotEmpty
+        ? rawParts
+            .whereType<Map>()
+            .map((e) => KBFromConvPart.fromJson(Map<String, dynamic>.from(e)))
+            .toList()
+        : <KBFromConvPart>[
+            KBFromConvPart(
+              msgId: j['answer_msg_id']?.toString() ?? '',
+              content: j['answer']?.toString() ?? '',
+              sender: j['from_ai'] == true ? 'ai' : 'agent',
+              needsReview: j['needs_review'] == true,
+            ),
+          ];
+    return KBFromConvItem(
+      answerMsgId: j['answer_msg_id']?.toString() ?? '',
+      kbId: _parseInt(j['kb_id']),
+      existingOrigin: j['existing_origin']?.toString() ?? '',
+      existingStatus: j['existing_status']?.toString() ?? '',
+      existingQuestion: j['existing_question']?.toString() ?? '',
+      existingAnswer: j['existing_answer']?.toString() ?? '',
+      fromAi: j['from_ai'] == true,
+      needsReview: j['needs_review'] == true,
+      question: j['question']?.toString() ?? '',
+      answer: j['answer']?.toString() ?? '',
+      answerParts: parsedParts,
+    );
+  }
+}
+
+class KBFromConvSaveResult {
+  final int created;
+  final int updated;
+  final int pending;
+
+  const KBFromConvSaveResult({this.created = 0, this.updated = 0, this.pending = 0});
+
+  factory KBFromConvSaveResult.fromJson(Map<String, dynamic> j) => KBFromConvSaveResult(
+        created: _parseInt(j['created']),
+        updated: _parseInt(j['updated']),
+        pending: _parseInt(j['pending']),
+      );
 }
 
 DateTime _parseDate(dynamic v) {

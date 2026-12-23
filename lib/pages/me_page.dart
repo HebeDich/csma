@@ -4,8 +4,12 @@ import '../api/notification_service.dart';
 import '../state/app_state.dart';
 import 'history_page.dart';
 import 'agents_page.dart';
+import 'blocked_visitors_page.dart';
 import 'notification_settings_page.dart';
+import 'quick_replies_page.dart';
+import 'search_page.dart';
 import 'settings_page.dart';
+import 'stats_page.dart';
 
 class MePage extends StatelessWidget {
   const MePage({super.key});
@@ -77,7 +81,39 @@ class MePage extends StatelessWidget {
               ),
             ),
           ),
-          _section('管理'),
+          _section('工作台与管理'),
+          _tile(
+            icon: Icons.bar_chart_rounded,
+            title: '数据统计',
+            subtitle: '实时概览、近 7/14/30 天趋势与客服工作量',
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const StatsPage()),
+            ),
+          ),
+          _tile(
+            icon: Icons.search_rounded,
+            title: '全局聊天搜索',
+            subtitle: '按关键词检索全部历史聊天记录',
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const SearchPage()),
+            ),
+          ),
+          _tile(
+            icon: Icons.bolt_rounded,
+            title: '快捷回复管理',
+            subtitle: agent?.role == 'admin' ? '管理个人与团队常用话术' : '管理个人常用话术',
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const QuickRepliesPage()),
+            ),
+          ),
+          _tile(
+            icon: Icons.block_outlined,
+            title: '黑名单管理',
+            subtitle: '查看已拉黑访客与一键解除拉黑',
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const BlockedVisitorsPage()),
+            ),
+          ),
           _tile(
             icon: Icons.history,
             title: '历史记录',

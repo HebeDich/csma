@@ -5,7 +5,11 @@ import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import '../api/models.dart';
 import '../state/app_state.dart';
+import '../utils/emoji_data.dart';
+import '../utils/export_helper.dart';
+import '../widgets/emoji_picker_sheet.dart';
 import '../widgets/glass.dart';
+import '../widgets/kb_from_conv_sheet.dart';
 import '../widgets/message_bubble.dart';
 import '../widgets/page_banner.dart';
 import '../widgets/quick_reply_sheet.dart';
@@ -161,6 +165,32 @@ class _ChatPageState extends State<ChatPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
   }
 
+  Future<void> _openEmojiPicker(Conversation conv) async {
+    final picked = await EmojiPickerSheet.show(context);
+    if (picked == null || picked.isEmpty || !mounted) return;
+    final sel = _input.selection;
+    final start = sel.isValid ? sel.start : _input.text.length;
+    final end = sel.isValid ? sel.end : _input.text.length;
+    final res = insertEmojiAtCursor(_input.text, picked, start, end);
+    _input.value = TextEditingValue(
+      text: res.value,
+      selection: TextSelection.collapsed(offset: res.cursor),
+    );
+    context.read<AppState>().setDraft(conv.id, res.value);
+  }
+
+  Future<void> _openKBFromConv(Conversation conv) async {
+    final app = context.read<AppState>();
+    final isAdmin = app.agent?.role == 'admin';
+    final res = await KBFromConvSheet.show(
+      context,
+      convId: conv.id,
+      isAdmin: isAdmin,
+    );
+    if (res == null || !mounted) return;
+    _showSnack(res.summaryText);
+  }
+
   Future<void> _openQuickReplies(Conversation conv) async {
     final app = context.read<AppState>();
     final action = await QuickReplySheet.show(
@@ -252,6 +282,18 @@ class _ChatPageState extends State<ChatPage> {
       } catch (e) {
         _showSnack('操作失败：$e');
       }
+      return;
+    }
+    if (action == 'kb') {
+      await _openKBFromConv(conv);
+      return;
+    }
+    if (action == 'export') {
+      await ExportHelper.exportSingleVisitor(
+        context,
+        conv.visitorId,
+        displayName: conv.titleWithNote,
+      );
       return;
     }
     if (action == 'close') {
@@ -540,6 +582,26 @@ class _ChatPageState extends State<ChatPage> {
                 ),
               ),
               const PopupMenuItem(
+                value: 'kb',
+                child: Row(
+                  children: [
+                    Icon(Icons.auto_stories_outlined, size: 18, color: Color(0xFF059669)),
+                    SizedBox(width: 8),
+                    Text('存入 AI 知识库'),
+                  ],
+                ),
+              ),
+              const PopupMenuItem(
+                value: 'export',
+                child: Row(
+                  children: [
+                    Icon(Icons.download_outlined, size: 18, color: Color(0xFF2974FF)),
+                    SizedBox(width: 8),
+                    Text('导出聊天记录'),
+                  ],
+                ),
+              ),
+              const PopupMenuItem(
                 value: 'close',
                 child: Row(
                   children: [
@@ -566,6 +628,28 @@ class _ChatPageState extends State<ChatPage> {
       ),
       body: Column(
         children: [
+          if (state.isReadOnlyConv(conv.id))
+            Container(
+              width: double.infinity,
+              color: const Color(0xFFFEF3C7),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
+                children: [
+                  const Icon(Icons.visibility_outlined, size: 16, color: Color(0xFFB45309)),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '${state.readOnlyOwnerOf(conv.id)} 正在接待此会话，当前为只读模式',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFF92400E),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           // [037] 访客来源 / 当前页 / 位置信息条（对齐 admin web Console.vue 的访客信息）
           // AppBar 顶部容易被截断看不清，单独放到正文顶部，每条独立一行 + 自动换行，URL 再长也能看清
           _visitorInfoBar(conv),
@@ -614,7 +698,7 @@ class _ChatPageState extends State<ChatPage> {
                     ),
             ),
           ),
-          _inputBar(conv),
+          _inputBar(conv, readOnlyOwner: state.readOnlyOwnerOf(conv.id)),
         ],
       ),
     );
@@ -666,11 +750,15 @@ class _ChatPageState extends State<ChatPage> {
   Widget _row(Conversation conv, Message m, Message? prev, Message? lastMine, AppState state) {
     final myId = state.agent?.id.toString() ?? '';
     final isMine = m.sender == 'agent' && m.senderRef == myId;
-    final showRead = isMine && lastMine != null && lastMine.id == m.id && lastMine.read && !m.recalled;
+    final isLastMine = isMine && lastMine != null && lastMine.id == m.id && !m.recalled;
+    final showRead = isLastMine && lastMine.read;
 
     final children = <Widget>[];
     if (prev == null || m.createdAt.difference(prev.createdAt).inMinutes >= 5) {
       children.add(TimeDivider(ts: m.createdAt));
+    }
+    if (prev != null && prev.convId.isNotEmpty && m.convId.isNotEmpty && prev.convId != m.convId) {
+      children.add(_buildSessionDivider());
     }
     if (m.isPageNavigation) {
       children.add(PageBanner(msg: m));
@@ -681,6 +769,7 @@ class _ChatPageState extends State<ChatPage> {
         msg: m,
         isMine: isMine,
         showRead: showRead,
+        showDeliveryStatus: isLastMine || m.sendStatus == 'failed',
         backendUrl: state.backendUrl ?? '',
         token: state.token,
         onRetry: isMine && m.sendStatus == 'failed'
@@ -693,6 +782,25 @@ class _ChatPageState extends State<ChatPage> {
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children);
   }
 
+  Widget _buildSessionDivider() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+      child: Row(
+        children: [
+          const Expanded(child: Divider(color: Color(0xFFD1D5DB))),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Text(
+              '新会话段',
+              style: TextStyle(fontSize: 11, color: Colors.grey[500]),
+            ),
+          ),
+          const Expanded(child: Divider(color: Color(0xFFD1D5DB))),
+        ],
+      ),
+    );
+  }
+
   Message? _lastMineMsg(List<Message> list, int myId) {
     final s = myId.toString();
     for (var i = list.length - 1; i >= 0; i--) {
@@ -702,11 +810,12 @@ class _ChatPageState extends State<ChatPage> {
     return null;
   }
 
-  Widget _inputBar(Conversation conv) {
+  Widget _inputBar(Conversation conv, {String? readOnlyOwner}) {
+    final readOnly = readOnlyOwner != null && readOnlyOwner.isNotEmpty;
     // [074] 输入栏玻璃化（iOS26 chrome 层）：克制毛玻璃 + 发丝边，浮在浅色内容上
     return GlassBar(
       padding: EdgeInsets.only(
-        left: 8, right: 12, top: 10,
+        left: 6, right: 10, top: 10,
         bottom: 10 + MediaQuery.of(context).padding.bottom,
       ),
       child: SafeArea(
@@ -720,19 +829,33 @@ class _ChatPageState extends State<ChatPage> {
               children: [
                 IconButton(
                   tooltip: '添加图片 / 文件',
-                  onPressed: _sending ? null : _pickAttachment,
-                  icon: const Icon(Icons.add_circle_outline, size: 26, color: Color(0xFF2974FF)),
+                  onPressed: (_sending || readOnly) ? null : _pickAttachment,
+                  icon: const Icon(Icons.add_circle_outline, size: 25, color: Color(0xFF2974FF)),
                   visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.all(4),
+                  constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                ),
+                IconButton(
+                  tooltip: '表情',
+                  onPressed: (_sending || readOnly) ? null : () => _openEmojiPicker(conv),
+                  icon: const Icon(Icons.emoji_emotions_outlined, size: 24, color: Color(0xFF2974FF)),
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.all(4),
+                  constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
                 ),
                 IconButton(
                   tooltip: '快捷回复',
-                  onPressed: _sending ? null : () => _openQuickReplies(conv),
-                  icon: const Icon(Icons.bolt_outlined, size: 25, color: Color(0xFF2974FF)),
+                  onPressed: (_sending || readOnly) ? null : () => _openQuickReplies(conv),
+                  icon: const Icon(Icons.bolt_outlined, size: 24, color: Color(0xFF2974FF)),
                   visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.all(4),
+                  constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
                 ),
+                const SizedBox(width: 2),
                 Expanded(
                   child: TextField(
                     controller: _input,
+                    enabled: !readOnly,
                     minLines: 1,
                     maxLines: 4,
                     textInputAction: TextInputAction.send,
@@ -743,18 +866,18 @@ class _ChatPageState extends State<ChatPage> {
                         app.sendTyping(conv.id);
                       }
                     },
-                    onSubmitted: (_) => _send(),
-                    decoration: const InputDecoration(
-                      hintText: '输入消息',
-                      border: OutlineInputBorder(borderRadius: BorderRadius.all(Radius.circular(20))),
-                      contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    onSubmitted: (_) => readOnly ? null : _send(),
+                    decoration: InputDecoration(
+                      hintText: readOnly ? '$readOnlyOwner 接待中（只读）' : '输入消息',
+                      border: const OutlineInputBorder(borderRadius: BorderRadius.all(Radius.circular(20))),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                       isDense: true,
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
                 FilledButton(
-                  onPressed: _sending ? null : _send,
+                  onPressed: (_sending || readOnly) ? null : _send,
                   child: _sending
                       ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
                       : const Text('发送'),

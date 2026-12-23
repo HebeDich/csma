@@ -9,6 +9,7 @@ import '../api/http_client.dart';
 import '../api/models.dart';
 import '../pages/image_viewer_page.dart';
 import '../state/app_state.dart';
+import '../utils/emoji_data.dart';
 
 String _resolveUrl(String backendUrl, String mediaUrl) {
   final m = mediaUrl.trim();
@@ -25,6 +26,7 @@ class MessageBubble extends StatelessWidget {
   final Message msg;
   final bool isMine;
   final bool showRead;
+  final bool showDeliveryStatus;
   final String backendUrl;
   final String? token;
   final VoidCallback? onRetry;
@@ -37,6 +39,7 @@ class MessageBubble extends StatelessWidget {
     required this.isMine,
     required this.backendUrl,
     this.showRead = false,
+    this.showDeliveryStatus = false,
     this.token,
     this.onRetry,
     this.onRecall,
@@ -144,11 +147,8 @@ class MessageBubble extends StatelessWidget {
             )
           else
             bubble,
-          if (showRead)
-            Padding(
-              padding: const EdgeInsets.only(top: 2, right: 4),
-              child: Text('已读', style: TextStyle(fontSize: 11, color: Colors.grey[600])),
-            ),
+          if (isMine && (showDeliveryStatus || showRead) && !msg.recalled)
+            _buildDeliveryFooter(),
         ],
       ),
     );
@@ -200,6 +200,34 @@ class MessageBubble extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  Widget _buildDeliveryFooter() {
+    final status = msg.effectiveStatus;
+    final label = msg.deliveryStatusLabel;
+    Color color;
+    switch (status) {
+      case 'failed':
+        color = const Color(0xFFDC2626);
+        break;
+      case 'read':
+        color = const Color(0xFF2974FF);
+        break;
+      case 'delivered':
+        color = const Color(0xFF059669);
+        break;
+      default:
+        color = Colors.grey[600]!;
+        break;
+    }
+    final child = Padding(
+      padding: const EdgeInsets.only(top: 2, right: 4),
+      child: Text(label, style: TextStyle(fontSize: 11, color: color)),
+    );
+    if (status == 'failed' && onRetry != null) {
+      return GestureDetector(onTap: onRetry, child: child);
+    }
+    return child;
   }
 
   Widget? _buildSendStatus() {
@@ -371,6 +399,13 @@ class MessageBubble extends StatelessWidget {
             ),
           ],
         ),
+      );
+    }
+    final isPureEmoji = isEmojiOnlyMessage(msg.content);
+    if (isPureEmoji) {
+      return Text(
+        msg.content,
+        style: _textStyle().copyWith(fontSize: 28, height: 1.25),
       );
     }
     return Text(msg.content, style: _textStyle());

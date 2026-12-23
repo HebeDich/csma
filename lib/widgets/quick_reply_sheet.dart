@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../api/models.dart';
+import '../pages/quick_replies_page.dart';
 import '../state/app_state.dart';
 
 class QuickReplyAction {
@@ -149,6 +150,21 @@ class _QuickReplySheetState extends State<QuickReplySheet> {
                     ),
                   ),
                   const Spacer(),
+                  TextButton.icon(
+                    onPressed: () async {
+                      await Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => const QuickRepliesPage()),
+                      );
+                      if (!mounted) return;
+                      try {
+                        final latest = context.read<AppState>().quickReplies;
+                        setState(() => _items = List<QuickReply>.from(latest));
+                      } catch (_) {}
+                    },
+                    icon: const Icon(Icons.edit_note, size: 18),
+                    label: const Text('管理', style: TextStyle(fontSize: 13)),
+                    style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                  ),
                   if (widget.onRefresh != null)
                     IconButton(
                       tooltip: '刷新快捷回复',
@@ -335,7 +351,7 @@ class _QuickReplySheetState extends State<QuickReplySheet> {
   Widget _emptyView() {
     final hasFilter = _query.trim().isNotEmpty || _scope != 'all';
     final msg = _items.isEmpty
-        ? '暂无快捷回复，可在网页后台配置团队或个人话术'
+        ? '暂无快捷回复，可点击右上角「管理」添加个人或团队话术'
         : (_scope == 'team'
             ? '暂无团队快捷回复'
             : (_scope == 'personal' ? '暂无个人快捷回复' : '未找到匹配的快捷回复'));

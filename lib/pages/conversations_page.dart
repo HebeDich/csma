@@ -3,8 +3,10 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../api/models.dart';
 import '../state/app_state.dart';
+import '../utils/export_helper.dart';
 import '../widgets/glass.dart';
 import 'chat_page.dart';
+import 'search_page.dart';
 import 'visitor_profile_page.dart';
 
 class ConversationsPage extends StatefulWidget {
@@ -17,6 +19,9 @@ class ConversationsPage extends StatefulWidget {
 class _ConversationsPageState extends State<ConversationsPage> {
   AppState? _state;
   final ScrollController _scrollController = ScrollController();
+  bool _batchMode = false;
+  bool _batchBusy = false;
+  final Set<String> _selectedVisitorIds = {};
 
   @override
   void initState() {
@@ -47,6 +52,101 @@ class _ConversationsPageState extends State<ConversationsPage> {
     }
   }
 
+  void _exitBatchMode() {
+    setState(() {
+      _batchMode = false;
+      _selectedVisitorIds.clear();
+    });
+  }
+
+  void _toggleSelectVisitor(String visitorId) {
+    setState(() {
+      if (_selectedVisitorIds.contains(visitorId)) {
+        _selectedVisitorIds.remove(visitorId);
+      } else {
+        _selectedVisitorIds.add(visitorId);
+      }
+    });
+  }
+
+  Future<void> _batchClearAwaiting(AppState state) async {
+    if (_batchBusy || _selectedVisitorIds.isEmpty) return;
+    setState(() => _batchBusy = true);
+    try {
+      final res = await state.clearVisitorsAwaitingReply(_selectedVisitorIds.toList());
+      _showSnack('已消除 ${res.affected} 位客户的待回复标记');
+      _exitBatchMode();
+    } catch (e) {
+      _showSnack('批量消除失败：$e');
+    } finally {
+      if (mounted) setState(() => _batchBusy = false);
+    }
+  }
+
+  Future<void> _batchClose(AppState state) async {
+    if (_batchBusy || _selectedVisitorIds.isEmpty) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('批量关闭会话'),
+        content: Text('确定关闭已选中的 ${_selectedVisitorIds.length} 位客户当前进行中的会话吗？'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('确定关闭')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _batchBusy = true);
+    try {
+      final res = await state.closeVisitorsConversations(_selectedVisitorIds.toList());
+      _showSnack('已关闭 ${res.affected} 个会话');
+      _exitBatchMode();
+    } catch (e) {
+      _showSnack('批量关闭失败：$e');
+    } finally {
+      if (mounted) setState(() => _batchBusy = false);
+    }
+  }
+
+  Future<void> _batchDelete(AppState state) async {
+    if (_batchBusy || _selectedVisitorIds.isEmpty) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('批量删除会话'),
+        content: Text('确定删除已选中的 ${_selectedVisitorIds.length} 位客户及其全部聊天记录吗？此操作不可撤销。'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('确认删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _batchBusy = true);
+    try {
+      final res = await state.deleteVisitorsBatch(_selectedVisitorIds.toList());
+      _showSnack('已删除 ${res.affected} 位客户记录');
+      _exitBatchMode();
+    } catch (e) {
+      _showSnack('批量删除失败：$e');
+    } finally {
+      if (mounted) setState(() => _batchBusy = false);
+    }
+  }
+
+  Future<void> _batchExport() async {
+    if (_batchBusy || _selectedVisitorIds.isEmpty) return;
+    await ExportHelper.exportMultipleVisitors(
+      context,
+      _selectedVisitorIds.toList(),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
@@ -57,6 +157,9 @@ class _ConversationsPageState extends State<ConversationsPage> {
         state.tags.isNotEmpty ||
         state.selectedSite != null ||
         state.selectedTag != null;
+    final visibleVisitorIds = convs.map((c) => c.visitorId).where((e) => e.isNotEmpty).toSet();
+    final allVisibleSelected = visibleVisitorIds.isNotEmpty &&
+        visibleVisitorIds.every(_selectedVisitorIds.contains);
 
     return Scaffold(
       backgroundColor: const Color(0xFFF2F2F7),
@@ -66,22 +169,63 @@ class _ConversationsPageState extends State<ConversationsPage> {
         scrolledUnderElevation: 0,
         // [074] iOS 26 玻璃顶栏
         flexibleSpace: const GlassBar(border: false, child: SizedBox.expand()),
-        title: Row(
-          children: [
-            const Text('在线会话'),
-            const SizedBox(width: 8),
-            _wsBadge(state.wsAlive),
-          ],
-        ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            onPressed: () {
-              state.refreshConvs();
-              state.loadFacets();
-            },
-          ),
-        ],
+        leading: _batchMode
+            ? IconButton(
+                tooltip: '退出批量模式',
+                icon: const Icon(Icons.close),
+                onPressed: _exitBatchMode,
+              )
+            : null,
+        title: _batchMode
+            ? Text('已选 ${_selectedVisitorIds.length} 项')
+            : Row(
+                children: [
+                  const Text('在线会话'),
+                  const SizedBox(width: 8),
+                  _wsBadge(state.wsAlive),
+                ],
+              ),
+        actions: _batchMode
+            ? [
+                TextButton(
+                  onPressed: visibleVisitorIds.isEmpty
+                      ? null
+                      : () {
+                          setState(() {
+                            if (allVisibleSelected) {
+                              _selectedVisitorIds.removeAll(visibleVisitorIds);
+                            } else {
+                              _selectedVisitorIds.addAll(visibleVisitorIds);
+                            }
+                          });
+                        },
+                  child: Text(allVisibleSelected ? '全不选' : '全选'),
+                ),
+              ]
+            : [
+                IconButton(
+                  tooltip: '全局搜索聊天记录',
+                  icon: const Icon(Icons.search),
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => const SearchPage()),
+                    );
+                  },
+                ),
+                IconButton(
+                  tooltip: '批量管理',
+                  icon: const Icon(Icons.checklist_rounded),
+                  onPressed: () => setState(() => _batchMode = true),
+                ),
+                IconButton(
+                  tooltip: '刷新',
+                  icon: const Icon(Icons.refresh),
+                  onPressed: () {
+                    state.refreshConvs();
+                    state.loadFacets();
+                  },
+                ),
+              ],
         // [066] Material 3 原生 SegmentedButton，不写任何自定义样式
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(52),
@@ -124,6 +268,7 @@ class _ConversationsPageState extends State<ConversationsPage> {
       ),
       body: Column(
         children: [
+          if (_batchMode) _buildBatchActionBar(state),
           if (showFacetBar) _buildFacetBar(context, state),
           Expanded(
             child: RefreshIndicator(
@@ -181,6 +326,46 @@ class _ConversationsPageState extends State<ConversationsPage> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildBatchActionBar(AppState state) {
+    final hasPicked = _selectedVisitorIds.isNotEmpty && !_batchBusy;
+    return Container(
+      width: double.infinity,
+      color: Colors.white,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            FilledButton.tonalIcon(
+              onPressed: hasPicked ? () => _batchClearAwaiting(state) : null,
+              icon: const Icon(Icons.mark_chat_read_outlined, size: 16),
+              label: const Text('消除待回复', style: TextStyle(fontSize: 12)),
+            ),
+            const SizedBox(width: 8),
+            FilledButton.tonalIcon(
+              onPressed: hasPicked ? () => _batchClose(state) : null,
+              icon: const Icon(Icons.check_circle_outline, size: 16),
+              label: const Text('批量关闭', style: TextStyle(fontSize: 12)),
+            ),
+            const SizedBox(width: 8),
+            FilledButton.tonalIcon(
+              onPressed: hasPicked ? _batchExport : null,
+              icon: const Icon(Icons.download_outlined, size: 16),
+              label: const Text('批量导出', style: TextStyle(fontSize: 12)),
+            ),
+            const SizedBox(width: 8),
+            OutlinedButton.icon(
+              onPressed: hasPicked ? () => _batchDelete(state) : null,
+              icon: const Icon(Icons.delete_outline, size: 16, color: Colors.red),
+              label: const Text('批量删除', style: TextStyle(fontSize: 12, color: Colors.red)),
+              style: OutlinedButton.styleFrom(side: const BorderSide(color: Color(0xFFFCA5A5))),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -399,29 +584,53 @@ class _ConversationsPageState extends State<ConversationsPage> {
     final initial = (title.isNotEmpty ? title[0] : '?').toUpperCase();
     final hasUnread = c.unread > 0 || c.markedUnread;
     final badges = _buildStatusPills(c);
+    final isSelected = _selectedVisitorIds.contains(c.visitorId);
 
     // [074] iOS 26 内容层：圆角白卡片（squircle 半径 16），玻璃只在 chrome、内容用白卡
     return Container(
       decoration: BoxDecoration(
-        color: c.pinned ? const Color(0xFFF8FAFF) : Colors.white,
+        color: isSelected
+            ? const Color(0xFFEFF6FF)
+            : (c.pinned ? const Color(0xFFF8FAFF) : Colors.white),
         borderRadius: BorderRadius.circular(16),
-        border: c.pinned
-            ? Border.all(color: const Color(0xFF2974FF).withValues(alpha: 0.18))
-            : null,
+        border: isSelected
+            ? Border.all(color: const Color(0xFF2974FF), width: 1.2)
+            : (c.pinned
+                ? Border.all(color: const Color(0xFF2974FF).withValues(alpha: 0.18))
+                : null),
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: () {
+          if (_batchMode) {
+            _toggleSelectVisitor(c.visitorId);
+            return;
+          }
           // [051] 立刻 push 页面 + 后台拉消息（不 await），实现 IM 标准的 0ms 切换体验
           ctx.read<AppState>().openConv(c);
           Navigator.of(ctx).push(MaterialPageRoute(builder: (_) => const ChatPage()));
         },
-        onLongPress: () => _showConvActions(ctx, c),
+        onLongPress: () {
+          if (_batchMode) {
+            _toggleSelectVisitor(c.visitorId);
+          } else {
+            _showConvActions(ctx, c);
+          }
+        },
         child: Padding(
           padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (_batchMode)
+                Padding(
+                  padding: const EdgeInsets.only(right: 4, top: 2),
+                  child: Checkbox(
+                    value: isSelected,
+                    visualDensity: VisualDensity.compact,
+                    onChanged: (_) => _toggleSelectVisitor(c.visitorId),
+                  ),
+                ),
               Padding(
                 padding: const EdgeInsets.only(top: 2),
                 child: CircleAvatar(
@@ -702,6 +911,18 @@ class _ConversationsPageState extends State<ConversationsPage> {
                   Navigator.pop(sheetCtx);
                   Navigator.of(ctx).push(
                     MaterialPageRoute(builder: (_) => VisitorProfilePage(conv: c)),
+                  );
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.download_outlined, color: Color(0xFF2974FF)),
+                title: const Text('导出聊天记录'),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  ExportHelper.exportSingleVisitor(
+                    ctx,
+                    c.visitorId,
+                    displayName: c.titleWithNote,
                   );
                 },
               ),

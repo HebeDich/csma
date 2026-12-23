@@ -413,6 +413,27 @@ class Api {
     return const [];
   }
 
+  /// [090] 按客户(visitor_id)拉取跨会话段的完整历史消息，对齐网页端 Console.vue。
+  static Future<List<Map<String, dynamic>>> listVisitorMessages(
+    String visitorId, {
+    int limit = 50,
+    String? before,
+    String? after,
+  }) async {
+    final dio = await _ensure();
+    final r = await dio.get(
+      '/agent/visitor/$visitorId/messages',
+      queryParameters: {
+        'limit': limit,
+        if (before != null) 'before': before,
+        if (after != null) 'after': after,
+      },
+    );
+    final data = r.data['data'];
+    if (data is List) return data.cast<Map<String, dynamic>>();
+    return const [];
+  }
+
   static Future<void> assignConv(String convId, {String? connId}) async {
     final dio = await _ensure();
     await dio.post(
@@ -421,6 +442,26 @@ class Api {
           ? Options(headers: {'X-CS-Conn': connId})
           : null,
     );
+  }
+
+  /// 接管会话并返回详细结果（40303 时返回 owner 名字供前端展示只读提示）。
+  static Future<Map<String, dynamic>> assignConvResult(String convId, {String? connId}) async {
+    final dio = await _ensure();
+    try {
+      final r = await dio.post(
+        '/agent/conversations/$convId/assign',
+        options: (connId != null && connId.isNotEmpty)
+            ? Options(headers: {'X-CS-Conn': connId})
+            : null,
+      );
+      if (r.data is Map) return Map<String, dynamic>.from(r.data as Map);
+      return {'code': 0};
+    } on DioException catch (e) {
+      if (e.response?.data is Map) {
+        return Map<String, dynamic>.from(e.response!.data as Map);
+      }
+      rethrow;
+    }
   }
 
   /// 兼容旧名，转发到 assignConv。
@@ -463,8 +504,34 @@ class Api {
   }
 
   static Future<void> deleteVisitors(List<String> visitorIds) async {
+    await deleteVisitorsWithResult(visitorIds);
+  }
+
+  static Future<BatchActionResult> deleteVisitorsWithResult(List<String> visitorIds) async {
     final dio = await _ensure();
-    await dio.post('/agent/visitors/delete', data: {'visitor_ids': visitorIds});
+    final r = await dio.post('/agent/visitors/delete', data: {'visitor_ids': visitorIds});
+    final data = (r.data is Map && r.data['data'] is Map)
+        ? Map<String, dynamic>.from(r.data['data'] as Map)
+        : const <String, dynamic>{};
+    return BatchActionResult.fromJson(data);
+  }
+
+  static Future<BatchActionResult> clearVisitorsAwaitingReply(List<String> visitorIds) async {
+    final dio = await _ensure();
+    final r = await dio.post('/agent/visitors/clear-awaiting', data: {'visitor_ids': visitorIds});
+    final data = (r.data is Map && r.data['data'] is Map)
+        ? Map<String, dynamic>.from(r.data['data'] as Map)
+        : const <String, dynamic>{};
+    return BatchActionResult.fromJson(data);
+  }
+
+  static Future<BatchActionResult> closeVisitorsConversations(List<String> visitorIds) async {
+    final dio = await _ensure();
+    final r = await dio.post('/agent/visitors/close', data: {'visitor_ids': visitorIds});
+    final data = (r.data is Map && r.data['data'] is Map)
+        ? Map<String, dynamic>.from(r.data['data'] as Map)
+        : const <String, dynamic>{};
+    return BatchActionResult.fromJson(data);
   }
 
   static Future<List<SiteFacet>> listSites() async {
@@ -504,6 +571,222 @@ class Api {
           .toList();
     }
     return const [];
+  }
+
+  static Future<Map<String, dynamic>> createQuickReply({
+    required String scope,
+    required String title,
+    required String content,
+    int sortOrder = 0,
+  }) async {
+    final dio = await _ensure();
+    try {
+      final r = await dio.post('/agent/quick-replies', data: {
+        'scope': scope,
+        'title': title,
+        'content': content,
+        'sort_order': sortOrder,
+      });
+      if (r.data is Map) return Map<String, dynamic>.from(r.data as Map);
+      return {'code': 0};
+    } on DioException catch (e) {
+      if (e.response?.data is Map) {
+        return Map<String, dynamic>.from(e.response!.data as Map);
+      }
+      rethrow;
+    }
+  }
+
+  static Future<Map<String, dynamic>> updateQuickReply(
+    int id, {
+    required String title,
+    required String content,
+    int sortOrder = 0,
+  }) async {
+    final dio = await _ensure();
+    try {
+      final r = await dio.post('/agent/quick-replies/$id/update', data: {
+        'title': title,
+        'content': content,
+        'sort_order': sortOrder,
+      });
+      if (r.data is Map) return Map<String, dynamic>.from(r.data as Map);
+      return {'code': 0};
+    } on DioException catch (e) {
+      if (e.response?.data is Map) {
+        return Map<String, dynamic>.from(e.response!.data as Map);
+      }
+      rethrow;
+    }
+  }
+
+  static Future<Map<String, dynamic>> deleteQuickReply(int id) async {
+    final dio = await _ensure();
+    try {
+      final r = await dio.post('/agent/quick-replies/$id/delete');
+      if (r.data is Map) return Map<String, dynamic>.from(r.data as Map);
+      return {'code': 0};
+    } on DioException catch (e) {
+      if (e.response?.data is Map) {
+        return Map<String, dynamic>.from(e.response!.data as Map);
+      }
+      rethrow;
+    }
+  }
+
+  // ===== Search / Related / Blocked / Export / Stats / AI KB =====
+  static Future<List<SearchHit>> searchMessages(String query, {int limit = 30}) async {
+    final dio = await _ensure();
+    final r = await dio.get('/agent/search', queryParameters: {
+      'q': query.trim(),
+      'limit': limit.clamp(1, 50),
+    });
+    final data = r.data is Map ? r.data['data'] : null;
+    if (data is List) {
+      return data
+          .whereType<Map>()
+          .map((e) => SearchHit.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
+    }
+    return const [];
+  }
+
+  static Future<List<RelatedVisitor>> listRelatedVisitors(String vid) async {
+    final dio = await _ensure();
+    final r = await dio.get('/agent/visitor/$vid/related');
+    final data = r.data is Map ? r.data['data'] : null;
+    if (data is List) {
+      return data
+          .whereType<Map>()
+          .map((e) => RelatedVisitor.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
+    }
+    return const [];
+  }
+
+  static Future<BlockedVisitorPage> listBlockedVisitors({
+    int limit = 50,
+    int offset = 0,
+  }) async {
+    final dio = await _ensure();
+    final r = await dio.get('/agent/blocked', queryParameters: {
+      'limit': limit,
+      'offset': offset,
+    });
+    final body = r.data is Map ? Map<String, dynamic>.from(r.data as Map) : const <String, dynamic>{};
+    final rawList = body['data'];
+    final items = rawList is List
+        ? rawList
+            .whereType<Map>()
+            .map((e) => BlockedVisitor.fromJson(Map<String, dynamic>.from(e)))
+            .toList()
+        : <BlockedVisitor>[];
+    final rawTotal = body['total'];
+    final total = rawTotal is int
+        ? rawTotal
+        : int.tryParse(rawTotal?.toString() ?? '') ?? items.length;
+    return BlockedVisitorPage(items: items, total: total);
+  }
+
+  /// 导出单个客户聊天记录到本地文件（format: 'xlsx' | 'txt'）。
+  static Future<void> exportVisitor(
+    String vid,
+    String savePath, {
+    String format = 'xlsx',
+  }) async {
+    final fmt = format == 'txt' ? 'txt' : 'xlsx';
+    await downloadFile('/api/agent/visitor/$vid/export?format=$fmt', savePath);
+  }
+
+  /// 批量导出多位客户聊天记录到本地文件（最多 50 位，format: 'xlsx' | 'txt'）。
+  static Future<void> exportVisitors(
+    List<String> visitorIds,
+    String savePath, {
+    String format = 'xlsx',
+  }) async {
+    final fmt = format == 'txt' ? 'txt' : 'xlsx';
+    Future<void> doPostExport() async {
+      final dio = await _ensure();
+      final r = await dio.post<List<int>>(
+        '/agent/export',
+        data: {
+          'visitor_ids': visitorIds,
+          'format': fmt,
+        },
+        options: Options(
+          responseType: ResponseType.bytes,
+          receiveTimeout: const Duration(seconds: 60),
+          extra: const {'skip_401_retry': true},
+        ),
+      );
+      final bytes = r.data;
+      if (bytes == null || bytes.isEmpty) {
+        throw Exception('导出文件为空');
+      }
+      await File(savePath).writeAsBytes(bytes, flush: true);
+    }
+
+    try {
+      await doPostExport();
+    } on DioException catch (e) {
+      if (e.response?.statusCode != 401) rethrow;
+      final ok = await _refreshToken();
+      if (!ok) {
+        await _onAuthFailed();
+        rethrow;
+      }
+      try {
+        await doPostExport();
+      } on DioException catch (retryErr) {
+        if (retryErr.response?.statusCode == 401) {
+          await _onAuthFailed();
+        }
+        rethrow;
+      }
+    }
+  }
+
+  static Future<StatsData> getStats({int days = 7}) async {
+    final dio = await _ensure();
+    final r = await dio.get('/agent/stats', queryParameters: {
+      'days': days.clamp(1, 90),
+    });
+    final data = (r.data is Map && r.data['data'] is Map)
+        ? Map<String, dynamic>.from(r.data['data'] as Map)
+        : const <String, dynamic>{};
+    return StatsData.fromJson(data);
+  }
+
+  static Future<List<KBFromConvItem>> previewKBFromConv(String convId) async {
+    final dio = await _ensure();
+    final r = await dio.post('/agent/ai/kb/from-conv/preview', data: {'conv_id': convId});
+    final data = r.data is Map ? r.data['data'] : null;
+    final rawItems = data is Map ? data['items'] : null;
+    if (rawItems is List) {
+      return rawItems
+          .whereType<Map>()
+          .map((e) => KBFromConvItem.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
+    }
+    return const [];
+  }
+
+  static Future<KBFromConvSaveResult> saveKBFromConv(
+    String convId,
+    List<Map<String, dynamic>> items,
+  ) async {
+    final dio = await _ensure();
+    final r = await dio.post('/agent/ai/kb/from-conv/save', data: {
+      'conv_id': convId,
+      'items': items,
+    });
+    if (r.data is Map && r.data['code'] != 0) {
+      throw Exception(r.data['msg']?.toString() ?? '存入知识库失败');
+    }
+    final data = (r.data is Map && r.data['data'] is Map)
+        ? Map<String, dynamic>.from(r.data['data'] as Map)
+        : const <String, dynamic>{};
+    return KBFromConvSaveResult.fromJson(data);
   }
 
   static Future<Map<String, dynamic>> recallMessage(String msgId) async {

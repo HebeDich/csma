@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import '../api/http_client.dart';
 import '../api/models.dart';
 import '../state/app_state.dart';
+import '../utils/export_helper.dart';
 import '../widgets/glass.dart';
+import 'chat_page.dart';
 
 class VisitorProfilePage extends StatefulWidget {
   final Conversation conv;
@@ -34,6 +38,8 @@ class _VisitorProfilePageState extends State<VisitorProfilePage> {
   bool _blocked = false;
   String _blockReason = '';
   bool _ipBlocked = false;
+  bool _loadingRelated = false;
+  List<RelatedVisitor> _relatedVisitors = const [];
 
   @override
   void initState() {
@@ -43,6 +49,21 @@ class _VisitorProfilePageState extends State<VisitorProfilePage> {
     _pinned = widget.conv.pinned || widget.conv.pinnedAt != null;
     _markedUnread = widget.conv.markedUnread;
     _loadProfile();
+    _loadRelatedVisitors();
+  }
+
+  Future<void> _loadRelatedVisitors() async {
+    setState(() => _loadingRelated = true);
+    try {
+      final list = await Api.listRelatedVisitors(widget.conv.visitorId);
+      if (!mounted) return;
+      setState(() {
+        _relatedVisitors = list;
+        _loadingRelated = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingRelated = false);
+    }
   }
 
   @override
@@ -379,6 +400,8 @@ class _VisitorProfilePageState extends State<VisitorProfilePage> {
                 const SizedBox(height: 12),
                 _buildTagsCard(suggestedTags),
                 const SizedBox(height: 12),
+                _buildRelatedVisitorsCard(),
+                const SizedBox(height: 12),
                 _buildQuickManageCard(conv),
                 const SizedBox(height: 16),
                 SizedBox(
@@ -634,6 +657,122 @@ class _VisitorProfilePageState extends State<VisitorProfilePage> {
     );
   }
 
+  Widget _buildRelatedVisitorsCard() {
+    return _card(
+      title: '同 IP / 指纹关联访客',
+      icon: Icons.hub_outlined,
+      trailing: _loadingRelated
+          ? const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : Text(
+              '${_relatedVisitors.length} 位',
+              style: const TextStyle(fontSize: 12, color: Color(0xFF6B7280)),
+            ),
+      child: _relatedVisitors.isEmpty
+          ? Text(
+              _loadingRelated ? '正在查询关联记录…' : '暂无同 IP 或同设备指纹的关联访客',
+              style: const TextStyle(fontSize: 13, color: Color(0xFF9CA3AF)),
+            )
+          : Column(
+              children: [
+                for (var i = 0; i < _relatedVisitors.length; i++) ...[
+                  if (i > 0) const Divider(height: 1),
+                  _relatedTile(_relatedVisitors[i]),
+                ],
+              ],
+            ),
+    );
+  }
+
+  Widget _relatedTile(RelatedVisitor item) {
+    final lastTime = item.lastSeenAt != null
+        ? DateFormat('MM-dd HH:mm').format(item.lastSeenAt!)
+        : '';
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      dense: true,
+      title: Row(
+        children: [
+          Flexible(
+            child: Text(
+              item.displayName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+            decoration: BoxDecoration(
+              color: const Color(0xFFEEF4FF),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Text(
+              item.reasonLabel,
+              style: const TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF2974FF),
+              ),
+            ),
+          ),
+          if (item.blocked) ...[
+            const SizedBox(width: 4),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFEE2E2),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: const Text(
+                '已拉黑',
+                style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: Color(0xFFDC2626)),
+              ),
+            ),
+          ],
+        ],
+      ),
+      subtitle: Text(
+        [
+          if (item.siteId.isNotEmpty) item.siteId,
+          if (item.ip.isNotEmpty) item.ip,
+          if (lastTime.isNotEmpty) '最近 $lastTime',
+        ].join(' · '),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontSize: 11, color: Color(0xFF6B7280)),
+      ),
+      trailing: item.convId.isNotEmpty
+          ? const Icon(Icons.chevron_right, size: 18, color: Color(0xFF9CA3AF))
+          : null,
+      onTap: item.convId.isEmpty
+          ? null
+          : () {
+              final app = context.read<AppState>();
+              final target = app.findConvById(item.convId) ??
+                  app.findConvByVisitorId(item.visitorId) ??
+                  Conversation(
+                    id: item.convId,
+                    visitorId: item.visitorId,
+                    identifier: item.identifier,
+                    note: item.note,
+                    siteId: item.siteId,
+                    ip: item.ip,
+                    status: 'open',
+                    updatedAt: item.lastSeenAt ?? DateTime.now(),
+                  );
+              app.openConv(target);
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => ChatPage(conv: target)),
+              );
+            },
+    );
+  }
+
   Widget _buildQuickManageCard(Conversation conv) {
     return _card(
       title: '快捷管理',
@@ -656,6 +795,20 @@ class _VisitorProfilePageState extends State<VisitorProfilePage> {
             subtitle: const Text('提醒后续继续跟进该访客', style: TextStyle(fontSize: 12)),
             value: _markedUnread,
             onChanged: _updatingQuickAction ? null : (v) => _toggleUnread(conv, v),
+          ),
+          const Divider(height: 1),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            leading: const Icon(Icons.download_outlined, color: Color(0xFF2974FF)),
+            title: const Text('导出聊天记录', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
+            subtitle: const Text('支持导出 Excel (.xlsx) 或纯文本 (.txt)', style: TextStyle(fontSize: 12)),
+            trailing: const Icon(Icons.chevron_right, size: 20),
+            onTap: () => ExportHelper.exportSingleVisitor(
+              context,
+              conv.visitorId,
+              displayName: conv.titleWithNote,
+            ),
           ),
           const Divider(height: 1),
           ListTile(

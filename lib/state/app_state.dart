@@ -24,11 +24,13 @@ class AppState extends ChangeNotifier {
   // ===== Conversation list =====
   final List<Conversation> convs = [];
   Conversation? activeConv;
-  // [070] messages = 「当前活动会话的消息列表」，运行时指向 _msgCache[activeConv.id]。
-  //   进会话先用缓存秒显、再后台增量补；不再每次 clear→空转圈。去 final 以便切会话换引用。
+  // [070/090] messages = 「当前活动客户的消息列表」，按 visitorId 聚合跨会话段消息。
+  //   进会话先用缓存秒显、再后台增量补；不再每次 clear→空转圈。
   List<Message> messages = [];
-  // [070] 按会话的内存消息缓存：convId → 消息列表（与持久化 Settings.getCachedMessages 配合）。
+  // [090] 按客户(visitorId)聚合的内存消息缓存：cacheKey(visitorId/convId) → 消息列表。
   final Map<String, List<Message>> _msgCache = {};
+  // 他人在线接待只读提示：convId → 当前接待客服名称（40303 时记录）
+  final Map<String, String> _readOnlyOwnerByConv = {};
 
   // 分页、筛选、分面与快捷回复状态
   String convMode = 'all'; // 'all' | 'contacted'
@@ -62,12 +64,28 @@ class AppState extends ChangeNotifier {
     isAppInForeground = fg;
   }
 
-  bool hasMoreHistory(String convId) => _hasMoreHistory[convId] ?? true;
+  String _cacheKeyForConv(Conversation c) =>
+      c.visitorId.isNotEmpty ? 'v:${c.visitorId}' : c.id;
 
-  bool isLoadingMoreHistory(String convId) => _loadingMoreHistory.contains(convId);
+  String _cacheKeyForConvId(String convId) {
+    final c = findConvById(convId);
+    if (c != null && c.visitorId.isNotEmpty) return 'v:${c.visitorId}';
+    return convId;
+  }
+
+  String? readOnlyOwnerOf(String convId) => _readOnlyOwnerByConv[convId];
+
+  bool isReadOnlyConv(String convId) {
+    final owner = _readOnlyOwnerByConv[convId];
+    return owner != null && owner.isNotEmpty;
+  }
+
+  bool hasMoreHistory(String convId) => _hasMoreHistory[_cacheKeyForConvId(convId)] ?? true;
+
+  bool isLoadingMoreHistory(String convId) => _loadingMoreHistory.contains(_cacheKeyForConvId(convId));
 
   bool get loadingMoreHistory =>
-      activeConv != null && _loadingMoreHistory.contains(activeConv!.id);
+      activeConv != null && _loadingMoreHistory.contains(_cacheKeyForConv(activeConv!));
 
   String getDraft(String convId) => _drafts[convId] ?? '';
 
@@ -213,6 +231,7 @@ class AppState extends ChangeNotifier {
     activeConv = null;
     messages = [];
     _msgCache.clear();                   // [070] 清内存缓存
+    _readOnlyOwnerByConv.clear();
     _hasMoreHistory.clear();
     _loadingMoreHistory.clear();
     _drafts.clear();
@@ -246,6 +265,7 @@ class AppState extends ChangeNotifier {
     activeConv = null;
     messages = [];
     _msgCache.clear();                   // [070] 换服务器清内存缓存
+    _readOnlyOwnerByConv.clear();
     _hasMoreHistory.clear();
     _loadingMoreHistory.clear();
     _drafts.clear();
@@ -271,6 +291,14 @@ class AppState extends ChangeNotifier {
       if (c.id == convId) return c;
     }
     if (activeConv?.id == convId) return activeConv;
+    return null;
+  }
+
+  Conversation? findConvByVisitorId(String visitorId) {
+    for (final c in convs) {
+      if (c.visitorId == visitorId) return c;
+    }
+    if (activeConv?.visitorId == visitorId) return activeConv;
     return null;
   }
 
@@ -378,6 +406,65 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<String?> createQuickReply({
+    required String scope,
+    required String title,
+    required String content,
+    int sortOrder = 0,
+  }) async {
+    try {
+      final r = await Api.createQuickReply(
+        scope: scope,
+        title: title,
+        content: content,
+        sortOrder: sortOrder,
+      );
+      if (r['code'] != 0) {
+        return r['msg']?.toString() ?? '新建快捷回复失败';
+      }
+      await loadQuickReplies();
+      return null;
+    } catch (e) {
+      return '新建快捷回复失败：$e';
+    }
+  }
+
+  Future<String?> updateQuickReply(
+    int id, {
+    required String title,
+    required String content,
+    int sortOrder = 0,
+  }) async {
+    try {
+      final r = await Api.updateQuickReply(
+        id,
+        title: title,
+        content: content,
+        sortOrder: sortOrder,
+      );
+      if (r['code'] != 0) {
+        return r['msg']?.toString() ?? '更新快捷回复失败';
+      }
+      await loadQuickReplies();
+      return null;
+    } catch (e) {
+      return '更新快捷回复失败：$e';
+    }
+  }
+
+  Future<String?> deleteQuickReply(int id) async {
+    try {
+      final r = await Api.deleteQuickReply(id);
+      if (r['code'] != 0) {
+        return r['msg']?.toString() ?? '删除快捷回复失败';
+      }
+      await loadQuickReplies();
+      return null;
+    } catch (e) {
+      return '删除快捷回复失败：$e';
+    }
+  }
+
   void _replaceConv(Conversation updated, {bool resort = true}) {
     final idx = convs.indexWhere((c) => c.id == updated.id);
     if (idx >= 0) {
@@ -471,18 +558,83 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> deleteVisitor(Conversation c) async {
-    convs.removeWhere((item) => item.visitorId == c.visitorId || item.id == c.id);
-    _msgCache.remove(c.id);
-    _hasMoreHistory.remove(c.id);
-    _drafts.remove(c.id);
-    if (activeConv?.id == c.id || activeConv?.visitorId == c.visitorId) {
+    await deleteVisitorsBatch([c.visitorId]);
+  }
+
+  Future<BatchActionResult> clearVisitorsAwaitingReply(List<String> visitorIds) async {
+    final ids = visitorIds.where((e) => e.isNotEmpty).toSet().toList();
+    if (ids.isEmpty) return const BatchActionResult();
+    for (var i = 0; i < convs.length; i++) {
+      if (ids.contains(convs[i].visitorId)) {
+        convs[i] = convs[i].copyWith(awaitingReply: false);
+      }
+    }
+    if (activeConv != null && ids.contains(activeConv!.visitorId)) {
+      activeConv = activeConv!.copyWith(awaitingReply: false);
+    }
+    notifyListeners();
+    try {
+      return await Api.clearVisitorsAwaitingReply(ids);
+    } finally {
+      await refreshConvs();
+    }
+  }
+
+  Future<BatchActionResult> closeVisitorsConversations(List<String> visitorIds) async {
+    final ids = visitorIds.where((e) => e.isNotEmpty).toSet().toList();
+    if (ids.isEmpty) return const BatchActionResult();
+    for (var i = 0; i < convs.length; i++) {
+      if (ids.contains(convs[i].visitorId)) {
+        convs[i] = convs[i].copyWith(
+          status: 'closed',
+          botState: 'off',
+          awaitingReply: false,
+          unread: 0,
+        );
+      }
+    }
+    if (activeConv != null && ids.contains(activeConv!.visitorId)) {
+      activeConv = activeConv!.copyWith(
+        status: 'closed',
+        botState: 'off',
+        awaitingReply: false,
+        unread: 0,
+      );
+    }
+    notifyListeners();
+    try {
+      return await Api.closeVisitorsConversations(ids);
+    } finally {
+      await refreshConvs();
+    }
+  }
+
+  Future<BatchActionResult> deleteVisitorsBatch(List<String> visitorIds) async {
+    final ids = visitorIds.where((e) => e.isNotEmpty).toSet().toList();
+    if (ids.isEmpty) return const BatchActionResult();
+    final removedConvIds = convs
+        .where((item) => ids.contains(item.visitorId))
+        .map((item) => item.id)
+        .toList();
+    convs.removeWhere((item) => ids.contains(item.visitorId));
+    for (final vid in ids) {
+      _msgCache.remove('v:$vid');
+      _hasMoreHistory.remove('v:$vid');
+    }
+    for (final cid in removedConvIds) {
+      _msgCache.remove(cid);
+      _hasMoreHistory.remove(cid);
+      _drafts.remove(cid);
+      _readOnlyOwnerByConv.remove(cid);
+    }
+    if (activeConv != null && ids.contains(activeConv!.visitorId)) {
       activeConv = null;
       messages = [];
       loadingMessages = false;
     }
     notifyListeners();
     try {
-      await Api.deleteVisitors([c.visitorId]);
+      return await Api.deleteVisitorsWithResult(ids);
     } finally {
       await refreshConvs();
     }
@@ -526,15 +678,16 @@ class AppState extends ChangeNotifier {
       if (res['code'] != 0) {
         return res['msg']?.toString() ?? '操作失败';
       }
-      final list = _msgCache[convId];
+      final cacheKey = _cacheKeyForConvId(convId);
+      final list = _msgCache[cacheKey] ?? _msgCache[convId];
       if (list != null) {
         final idx = list.indexWhere((m) => m.id == msg.id);
         if (idx >= 0) {
           list[idx] = list[idx].copyWith(aiRejected: true);
-          if (activeConv?.id == convId) {
+          if (activeConv != null && _cacheKeyForConv(activeConv!) == cacheKey) {
             messages = list;
           }
-          _persist(convId);
+          _persist(cacheKey);
         }
       }
       final targetConv = findConvById(convId);
@@ -563,19 +716,21 @@ class AppState extends ChangeNotifier {
   }
 
   void _applyLocalRecall(String convId, String msgId) {
-    final targetConvIds = convId.isNotEmpty && _msgCache.containsKey(convId)
-        ? <String>[convId]
+    final resolvedKey = convId.isNotEmpty ? _cacheKeyForConvId(convId) : '';
+    final targetKeys = resolvedKey.isNotEmpty && _msgCache.containsKey(resolvedKey)
+        ? <String>[resolvedKey]
         : _msgCache.keys.toList(growable: false);
     var changed = false;
     String? matchedConvId;
     List<Message>? matchedList;
     int matchedIdx = -1;
 
-    for (final cid in targetConvIds) {
-      final list = _msgCache[cid];
+    for (final key in targetKeys) {
+      final list = _msgCache[key];
       if (list == null) continue;
       final idx = list.indexWhere((m) => m.id == msgId);
       if (idx >= 0) {
+        final realConvId = list[idx].convId.isNotEmpty ? list[idx].convId : convId;
         list[idx] = list[idx].copyWith(
           recalled: true,
           content: '',
@@ -583,12 +738,12 @@ class AppState extends ChangeNotifier {
           mediaKind: '',
           mediaName: '',
         );
-        if (activeConv?.id == cid) {
+        if (activeConv != null && _cacheKeyForConv(activeConv!) == key) {
           messages = list;
         }
-        _persist(cid);
+        _persist(key);
         changed = true;
-        matchedConvId = cid;
+        matchedConvId = realConvId;
         matchedList = list;
         matchedIdx = idx;
         break;
@@ -693,12 +848,14 @@ class AppState extends ChangeNotifier {
   void openConv(Conversation c) {
     activeConv = c;
     final reqConvId = c.id;
-    final mem = _msgCache[reqConvId];
+    final reqVisitorId = c.visitorId;
+    final cacheKey = _cacheKeyForConv(c);
+    final mem = _msgCache[cacheKey];
     if (mem != null && mem.isNotEmpty) {
       messages = mem;            // 内存缓存秒显，完全不转圈
       loadingMessages = false;
     } else {
-      messages = _msgCache[reqConvId] = <Message>[];
+      messages = _msgCache[cacheKey] = <Message>[];
       loadingMessages = true;    // 内存没有 → 先转圈，下面尽快用持久化/网络填上
     }
     notifyListeners();
@@ -707,44 +864,54 @@ class AppState extends ChangeNotifier {
       // 第二段：内存空 → 读持久化缓存
       if (messages.isEmpty) {
         try {
-          final pj = await Settings.getCachedMessages(reqConvId);
+          final pj = await Settings.getCachedMessages(cacheKey);
           if (activeConv?.id == reqConvId && pj.isNotEmpty) {
             final pcached = pj.map(Message.fromJson).toList()
               ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
-            _msgCache[reqConvId] = pcached;
+            _msgCache[cacheKey] = pcached;
             messages = pcached;
             loadingMessages = false;
             notifyListeners();
           }
         } catch (_) {}
       }
-      // 第三段：后台同步（增量优先）
+      // 第三段：后台同步（按客户 visitorId 聚合跨会话段历史，对齐 Web 端）
       try {
-        final lastReal = _lastRealMessageId(reqConvId);
-        final raw = lastReal != null
-            ? await Api.listMessages(reqConvId, after: lastReal, limit: 200)
-            : await Api.listMessages(reqConvId, limit: 50);
+        final lastReal = _lastRealMessageId(cacheKey);
+        final raw = reqVisitorId.isNotEmpty
+            ? (lastReal != null
+                ? await Api.listVisitorMessages(reqVisitorId, after: lastReal, limit: 200)
+                : await Api.listVisitorMessages(reqVisitorId, limit: 50))
+            : (lastReal != null
+                ? await Api.listMessages(reqConvId, after: lastReal, limit: 200)
+                : await Api.listMessages(reqConvId, limit: 50));
         if (activeConv?.id != reqConvId) return;
         final fetched = raw.map(Message.fromJson).toList();
         if (lastReal == null) {
-          _hasMoreHistory[reqConvId] = fetched.length >= 50;
+          _hasMoreHistory[cacheKey] = fetched.length >= 50;
         }
-        _mergeMessages(reqConvId, fetched, replace: lastReal == null);
-        await Api.assignConv(reqConvId, connId: myConnId);
+        _mergeMessages(cacheKey, fetched, replace: lastReal == null);
+        final assignRes = await Api.assignConvResult(reqConvId, connId: myConnId);
         if (activeConv?.id != reqConvId) return;
-        final latestConv = findConvById(reqConvId);
-        if (latestConv != null) {
-          _replaceConv(latestConv.copyWith(unread: 0), resort: false);
+        if (assignRes['code'] == 40303) {
+          final owner = assignRes['owner']?.toString() ?? '其他客服';
+          _readOnlyOwnerByConv[reqConvId] = owner;
         } else {
-          c.unread = 0;
+          _readOnlyOwnerByConv.remove(reqConvId);
+          final latestConv = findConvById(reqConvId);
+          if (latestConv != null) {
+            _replaceConv(latestConv.copyWith(unread: 0), resort: false);
+          } else {
+            c.unread = 0;
+          }
+          for (final m in messages) {
+            if (m.sender == 'visitor') m.read = true;
+          }
+          _sendRead(reqConvId);
         }
-        for (final m in messages) {
-          if (m.sender == 'visitor') m.read = true;
-        }
-        _sendRead(reqConvId);
-        _persist(reqConvId);
+        _persist(cacheKey);
       } catch (_) {
-        // 静默：网络出错时已显示的缓存不受影响；无缓存则保持空（未来加下拉重试）
+        // 静默：网络出错时已显示的缓存不受影响；无缓存则保持空
       } finally {
         if (activeConv?.id == reqConvId) {
           loadingMessages = false;
@@ -754,30 +921,34 @@ class AppState extends ChangeNotifier {
     }();
   }
 
-  /// 向上翻页加载更早的历史消息（每次 50 条）。
+  /// 向上翻页加载更早的历史消息（按客户跨会话段每次 50 条）。
   Future<void> loadOlderMessages(String convId) async {
-    if (_loadingMoreHistory.contains(convId) || !hasMoreHistory(convId)) return;
-    final oldestId = _oldestRealMessageId(convId);
+    final conv = findConvById(convId);
+    final cacheKey = conv != null ? _cacheKeyForConv(conv) : _cacheKeyForConvId(convId);
+    if (_loadingMoreHistory.contains(cacheKey) || !hasMoreHistory(convId)) return;
+    final oldestId = _oldestRealMessageId(cacheKey);
     if (oldestId == null) {
-      _hasMoreHistory[convId] = false;
+      _hasMoreHistory[cacheKey] = false;
       notifyListeners();
       return;
     }
-    _loadingMoreHistory.add(convId);
+    _loadingMoreHistory.add(cacheKey);
     notifyListeners();
     try {
-      final raw = await Api.listMessages(convId, before: oldestId, limit: 50);
+      final raw = (conv != null && conv.visitorId.isNotEmpty)
+          ? await Api.listVisitorMessages(conv.visitorId, before: oldestId, limit: 50)
+          : await Api.listMessages(convId, before: oldestId, limit: 50);
       final fetched = raw.map(Message.fromJson).toList();
       if (fetched.length < 50) {
-        _hasMoreHistory[convId] = false;
+        _hasMoreHistory[cacheKey] = false;
       }
       if (fetched.isNotEmpty) {
-        _mergeMessages(convId, fetched, replace: false);
-        _persist(convId);
+        _mergeMessages(cacheKey, fetched, replace: false);
+        _persist(cacheKey);
       }
     } catch (_) {
     } finally {
-      _loadingMoreHistory.remove(convId);
+      _loadingMoreHistory.remove(cacheKey);
       notifyListeners();
     }
   }
@@ -850,28 +1021,31 @@ class AppState extends ChangeNotifier {
     final merged = <Message>[...realList, ...stillPending]
       ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
     _msgCache[convId] = merged;
-    if (activeConv?.id == convId) messages = merged;
+    if (activeConv != null && _cacheKeyForConv(activeConv!) == convId) {
+      messages = merged;
+    }
   }
 
   /// [070] 会话消息落盘（只存真实消息，不存乐观消息）。fire-and-forget。
-  void _persist(String convId) {
-    final list = _msgCache[convId];
+  void _persist(String cacheKey) {
+    final list = _msgCache[cacheKey];
     if (list == null) return;
     final real = list
         .where((m) => !_isLocalOptimistic(m))
         .map((m) => m.toCacheJson())
         .toList();
-    Settings.setCachedMessages(convId, real);
+    Settings.setCachedMessages(cacheKey, real);
   }
 
   void closeActive() {
     // [070] 离开会话：保留 _msgCache 供下次秒显，只把当前指针置空 + 落盘最新真实消息。
-    final cid = activeConv?.id;
+    final c = activeConv;
+    final key = c != null ? _cacheKeyForConv(c) : null;
     activeConv = null;
     messages = [];
     loadingMessages = false;
     notifyListeners();
-    if (cid != null) _persist(cid);
+    if (key != null) _persist(key);
   }
 
   // [068] 防 race 设计说明（mobile 端）：
@@ -889,6 +1063,7 @@ class AppState extends ChangeNotifier {
     final conv = activeConv;
     if (conv == null || text.trim().isEmpty || agent == null) return;
     final convIdSnap = conv.id;              // [068] 入口锁定 conv，杜绝中途切走
+    final cacheKeySnap = _cacheKeyForConv(conv);
     final textSnap = text.trim();            // [068] 入口锁定文本
     final now = DateTime.now();
     final clientId = _nextClientId();
@@ -911,12 +1086,12 @@ class AppState extends ChangeNotifier {
       content: textSnap,
       createdAt: now,
     );
-    final list = _msgCache.putIfAbsent(convIdSnap, () => <Message>[]);
+    final list = _msgCache.putIfAbsent(cacheKeySnap, () => <Message>[]);
     list.add(msg);
     if (sentOk) {
       clearDraft(convIdSnap);
     }
-    if (activeConv?.id == convIdSnap) {
+    if (activeConv != null && _cacheKeyForConv(activeConv!) == cacheKeySnap) {
       messages = list;
       notifyListeners();
     }
@@ -933,6 +1108,7 @@ class AppState extends ChangeNotifier {
     final conv = activeConv;
     if (conv == null || agent == null) return false;
     final convIdSnap = conv.id;              // [068] 入口锁定 conv
+    final cacheKeySnap = _cacheKeyForConv(conv);
     final res = await Api.uploadFile(file, convIdSnap);
     if (res == null) return false;
     final url = res['url']?.toString() ?? '';
@@ -968,9 +1144,9 @@ class AppState extends ChangeNotifier {
       mediaName: name,
       createdAt: now,
     );
-    final list = _msgCache.putIfAbsent(convIdSnap, () => <Message>[]);
+    final list = _msgCache.putIfAbsent(cacheKeySnap, () => <Message>[]);
     list.add(msg);
-    if (activeConv?.id == convIdSnap) {
+    if (activeConv != null && _cacheKeyForConv(activeConv!) == cacheKeySnap) {
       messages = list;
       notifyListeners();
     }
@@ -980,7 +1156,8 @@ class AppState extends ChangeNotifier {
   /// 点击失败消息触发重发：沿用/补齐 clientId，状态切回 'sending' 后重新发送 WS chat 帧。
   Future<void> retrySendMessage(String convId, Message msg) async {
     if (agent == null) return;
-    final list = _msgCache[convId];
+    final cacheKey = _cacheKeyForConvId(convId);
+    final list = _msgCache[cacheKey] ?? _msgCache[convId];
     if (list == null) return;
     final idx = list.indexWhere((m) =>
         (msg.clientId != null && m.clientId == msg.clientId) || m.id == msg.id);
@@ -1007,33 +1184,34 @@ class AppState extends ChangeNotifier {
       clientId: cid,
       sendStatus: sentOk ? 'sending' : 'failed',
     );
-    if (activeConv?.id == convId) {
+    if (activeConv != null && _cacheKeyForConv(activeConv!) == cacheKey) {
       messages = list;
     }
     notifyListeners();
   }
 
-  /// 按 clientId（或匹配消息 id）更新会话缓存中的乐观消息；convId 为空时遍历所有会话缓存兜底。
+  /// 按 clientId（或匹配消息 id）更新会话缓存中的消息；convId 为空时遍历所有缓存兜底。
   void _updateMessageByClientId({
     required String convId,
     required String clientId,
     required Message Function(Message m) updater,
     bool persistAfter = false,
   }) {
-    final targetConvIds = convId.isNotEmpty && _msgCache.containsKey(convId)
-        ? <String>[convId]
+    final resolvedKey = convId.isNotEmpty ? _cacheKeyForConvId(convId) : '';
+    final targetKeys = resolvedKey.isNotEmpty && _msgCache.containsKey(resolvedKey)
+        ? <String>[resolvedKey]
         : _msgCache.keys.toList(growable: false);
     var changed = false;
-    for (final cid in targetConvIds) {
-      final list = _msgCache[cid];
+    for (final key in targetKeys) {
+      final list = _msgCache[key];
       if (list == null) continue;
       final idx = list.indexWhere((m) => m.clientId == clientId || m.id == clientId);
       if (idx >= 0) {
         list[idx] = updater(list[idx]);
-        if (activeConv?.id == cid) {
+        if (activeConv != null && _cacheKeyForConv(activeConv!) == key) {
           messages = list;
         }
-        if (persistAfter) _persist(cid);
+        if (persistAfter) _persist(key);
         changed = true;
         break;
       }
@@ -1152,6 +1330,26 @@ class AppState extends ChangeNotifier {
           updater: (m) => m.copyWith(
             id: serverId.isNotEmpty ? serverId : m.id,
             sendStatus: 'sent',
+            deliveryStatus: m.read
+                ? 'read'
+                : (m.deliveredWs || m.deliveryStatus == 'delivered' ? 'delivered' : 'persisted'),
+          ),
+          persistAfter: true,
+        );
+      }
+      return;
+    }
+
+    if (type == 'delivery') {
+      final msgId = env['id']?.toString() ?? '';
+      final convIdDel = env['conv']?.toString() ?? '';
+      if (msgId.isNotEmpty) {
+        _updateMessageByClientId(
+          convId: convIdDel,
+          clientId: msgId,
+          updater: (m) => m.copyWith(
+            deliveredWs: true,
+            deliveryStatus: m.read ? 'read' : 'delivered',
           ),
           persistAfter: true,
         );
@@ -1195,20 +1393,30 @@ class AppState extends ChangeNotifier {
         }
         return;
       }
-      // 访客读了客服消息 → 当前会话标 mine 已读
+      // 访客读了客服消息 → 当前会话（或同客户缓存）标 mine 已读
       if (activeConv == null || convId != activeConv!.id) return;
       if (from.startsWith('visitor:')) {
         final ts = env['ts'] is int ? env['ts'] : 0;
         final upTo = DateTime.fromMillisecondsSinceEpoch(ts);
-        for (final m in messages) {
+        var changed = false;
+        for (var i = 0; i < messages.length; i++) {
+          final m = messages[i];
           if (m.sender == 'agent' &&
               m.senderRef == myId &&
               !m.read &&
               m.createdAt.compareTo(upTo) <= 0) {
-            m.read = true;
+            messages[i] = m.copyWith(
+              read: true,
+              deliveredWs: true,
+              deliveryStatus: 'read',
+            );
+            changed = true;
           }
         }
-        notifyListeners();
+        if (changed) {
+          _persist(_cacheKeyForConv(activeConv!));
+          notifyListeners();
+        }
       }
       return;
     }
@@ -1308,19 +1516,21 @@ class AppState extends ChangeNotifier {
       }
     }
 
-    if (activeConv != null && convId == activeConv!.id) {
-      final cached = _msgCache[convId];
+    final activeKey = activeConv != null ? _cacheKeyForConv(activeConv!) : '';
+    final incomingKey = _cacheKeyForConvId(convId);
+    if (activeConv != null && (convId == activeConv!.id || (activeKey.isNotEmpty && incomingKey == activeKey))) {
+      final cached = _msgCache[activeKey];
       if (cached != null) {
         upsertMsg(cached, m);
         if (!identical(messages, cached)) {
           upsertMsg(messages, m);
         }
         messages = cached;
-        _persist(convId);
+        _persist(activeKey);
       } else {
         upsertMsg(messages, m);
-        _msgCache[convId] = messages;
-        _persist(convId);
+        _msgCache[activeKey] = messages;
+        _persist(activeKey);
       }
       // [072] 页面访问只显示在聊天记录，不更新会话预览/时间（不影响列表排序）
       if (!isPageNav) {
@@ -1358,10 +1568,10 @@ class AppState extends ChangeNotifier {
     }
 
     // 非当前会话：若已有内存缓存，同步去重写入并落盘
-    final cachedList = _msgCache[convId];
+    final cachedList = _msgCache[incomingKey];
     if (cachedList != null) {
       upsertMsg(cachedList, m);
-      _persist(convId);
+      _persist(incomingKey);
     }
 
     // 非当前会话：本地 unread++ + 按优先级重排（不走 HTTP，0 延迟）

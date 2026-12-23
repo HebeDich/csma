@@ -124,6 +124,28 @@ class Settings {
     await sp.remove(_msgIndexKey);
   }
 
+  // ===== Emoji 最近使用持久化（上限 18，对齐 Web 端 emoji.js）=====
+  static const _recentEmojisKey = 'emoji_recent_v1';
+  static const _maxRecentEmojis = 18;
+
+  static Future<List<String>> getRecentEmojis() async {
+    final raw = (await _sp).getString(_recentEmojisKey);
+    if (raw == null || raw.isEmpty) return const [];
+    try {
+      final v = jsonDecode(raw);
+      if (v is List) {
+        return v.map((e) => e.toString()).where((e) => e.isNotEmpty).take(_maxRecentEmojis).toList();
+      }
+    } catch (_) {}
+    return const [];
+  }
+
+  static Future<void> setRecentEmojis(List<String> emojis) async {
+    final sp = await _sp;
+    final trimmed = emojis.where((e) => e.isNotEmpty).take(_maxRecentEmojis).toList();
+    await sp.setString(_recentEmojisKey, jsonEncode(trimmed));
+  }
+
   /// 把 http://host:port → ws://host:port 转换（用于 WSS endpoint）
   static String httpToWs(String backendUrl) {
     if (backendUrl.startsWith('https://')) {
