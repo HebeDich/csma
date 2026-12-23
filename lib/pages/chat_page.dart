@@ -341,10 +341,10 @@ class _ChatPageState extends State<ChatPage> {
           setState(() => _pending.addAll(xs.map((x) => File(x.path))));
         }
       } else if (action == 'file') {
-        final res = await FilePicker.platform.pickFiles(allowMultiple: true, withData: false);
+        final files = await FilePicker.pickFiles();
         if (!mounted) return;
-        if (res != null) {
-          final picked = res.files.where((f) => f.path != null).map((f) => File(f.path!));
+        if (files.isNotEmpty) {
+          final picked = files.where((f) => f.path != null).map((f) => File(f.path!));
           setState(() => _pending.addAll(picked));
         }
       }
