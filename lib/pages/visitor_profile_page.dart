@@ -673,7 +673,7 @@ class _VisitorProfilePageState extends State<VisitorProfilePage> {
             ),
       child: _relatedVisitors.isEmpty
           ? Text(
-              _loadingRelated ? '正在查询关联记录…' : '暂无同 IP 或同设备指纹的关联访客',
+              _loadingRelated ? '正在查询关联记录…' : '暂无近 30 天内同 IP 的关联访客',
               style: const TextStyle(fontSize: 13, color: Color(0xFF9CA3AF)),
             )
           : Column(
@@ -688,9 +688,11 @@ class _VisitorProfilePageState extends State<VisitorProfilePage> {
   }
 
   Widget _relatedTile(RelatedVisitor item) {
-    final lastTime = item.lastSeenAt != null
-        ? DateFormat('MM-dd HH:mm').format(item.lastSeenAt!)
+    final lastTime = item.lastSeen != null
+        ? DateFormat('MM-dd HH:mm').format(item.lastSeen!)
         : '';
+    final app = context.read<AppState>();
+    final matchedConv = app.findConvByVisitorId(item.vid);
     return ListTile(
       contentPadding: EdgeInsets.zero,
       dense: true,
@@ -711,34 +713,20 @@ class _VisitorProfilePageState extends State<VisitorProfilePage> {
               color: const Color(0xFFEEF4FF),
               borderRadius: BorderRadius.circular(6),
             ),
-            child: Text(
-              item.reasonLabel,
-              style: const TextStyle(
+            child: const Text(
+              '同 IP',
+              style: TextStyle(
                 fontSize: 10,
                 fontWeight: FontWeight.w600,
                 color: Color(0xFF2974FF),
               ),
             ),
           ),
-          if (item.blocked) ...[
-            const SizedBox(width: 4),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-              decoration: BoxDecoration(
-                color: const Color(0xFFFEE2E2),
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: const Text(
-                '已拉黑',
-                style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: Color(0xFFDC2626)),
-              ),
-            ),
-          ],
         ],
       ),
       subtitle: Text(
         [
-          if (item.siteId.isNotEmpty) item.siteId,
+          if (item.location.isNotEmpty) item.location,
           if (item.ip.isNotEmpty) item.ip,
           if (lastTime.isNotEmpty) '最近 $lastTime',
         ].join(' · '),
@@ -746,28 +734,15 @@ class _VisitorProfilePageState extends State<VisitorProfilePage> {
         overflow: TextOverflow.ellipsis,
         style: const TextStyle(fontSize: 11, color: Color(0xFF6B7280)),
       ),
-      trailing: item.convId.isNotEmpty
+      trailing: matchedConv != null
           ? const Icon(Icons.chevron_right, size: 18, color: Color(0xFF9CA3AF))
           : null,
-      onTap: item.convId.isEmpty
+      onTap: matchedConv == null
           ? null
           : () {
-              final app = context.read<AppState>();
-              final target = app.findConvById(item.convId) ??
-                  app.findConvByVisitorId(item.visitorId) ??
-                  Conversation(
-                    id: item.convId,
-                    visitorId: item.visitorId,
-                    identifier: item.identifier,
-                    note: item.note,
-                    siteId: item.siteId,
-                    ip: item.ip,
-                    status: 'open',
-                    updatedAt: item.lastSeenAt ?? DateTime.now(),
-                  );
-              app.openConv(target);
+              app.openConv(matchedConv);
               Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => ChatPage(conv: target)),
+                MaterialPageRoute(builder: (_) => ChatPage(conv: matchedConv)),
               );
             },
     );

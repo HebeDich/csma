@@ -639,6 +639,8 @@ class BatchActionResult {
     this.skipped = 0,
   });
 
+  int get affected => visitors > 0 ? visitors : conversations;
+
   factory BatchActionResult.fromJson(Map<String, dynamic> j) => BatchActionResult(
         visitors: _parseInt(j['visitors']),
         conversations: _parseInt(j['conversations']),
@@ -1063,6 +1065,14 @@ class KBFromConvSaveResult {
   final int pending;
 
   const KBFromConvSaveResult({this.created = 0, this.updated = 0, this.pending = 0});
+
+  String get summaryText {
+    final parts = <String>[];
+    if (created > 0) parts.add('新增 $created 条');
+    if (updated > 0) parts.add('更新 $updated 条');
+    if (pending > 0) parts.add('待审核 $pending 条');
+    return parts.isEmpty ? '已存入知识库' : '已存入知识库：${parts.join('，')}';
+  }
 
   factory KBFromConvSaveResult.fromJson(Map<String, dynamic> j) => KBFromConvSaveResult(
         created: _parseInt(j['created']),

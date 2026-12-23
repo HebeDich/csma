@@ -88,17 +88,17 @@ class _SearchPageState extends State<SearchPage> {
 
   void _openHit(SearchHit hit) {
     final state = context.read<AppState>();
-    var conv = state.findConvById(hit.convId);
-    if (conv == null && hit.visitorId.isNotEmpty) {
-      conv = state.findConvByVisitorId(hit.visitorId);
-    }
-    conv ??= Conversation(
-      id: hit.convId,
-      visitorId: hit.visitorId,
-      identifier: hit.identifier,
-      status: 'open',
-      updatedAt: hit.createdAt,
-    );
+    final found = state.findConvById(hit.convId) ??
+        (hit.visitorId.isNotEmpty ? state.findConvByVisitorId(hit.visitorId) : null);
+    final conv = found ??
+        Conversation(
+          id: hit.convId,
+          visitorId: hit.visitorId,
+          identifier: hit.identifier,
+          status: 'open',
+          startedAt: hit.createdAt,
+          updatedAt: hit.createdAt,
+        );
     state.openConv(conv);
     Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => ChatPage(conv: conv)),
