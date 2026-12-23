@@ -136,16 +136,15 @@ class MePage extends StatelessWidget {
     String? subtitle,
     Widget? trailing,
     VoidCallback? onTap,
-    bool enabled = true,
   }) {
     return Container(
       color: Colors.white,
       child: ListTile(
-        leading: Icon(icon, color: enabled ? const Color(0xFF2974FF) : Colors.grey),
-        title: Text(title, style: TextStyle(color: enabled ? null : Colors.grey)),
+        leading: Icon(icon, color: const Color(0xFF2974FF)),
+        title: Text(title),
         subtitle: subtitle != null ? Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis) : null,
-        trailing: trailing ?? (enabled ? const Icon(Icons.chevron_right) : null),
-        onTap: enabled ? onTap : null,
+        trailing: trailing ?? const Icon(Icons.chevron_right),
+        onTap: onTap,
       ),
     );
   }

@@ -702,6 +702,12 @@ class VoiceController extends ChangeNotifier {
       try { t.stop(); } catch (_) {}
     });
     _localStream = null;
+    _remoteStream?.getTracks().forEach((t) {
+      try { t.stop(); } catch (_) {}
+    });
+    try {
+      _remoteStream?.dispose();
+    } catch (_) {}
     _remoteStream = null;
     _stopTimer();
     _callId = null;

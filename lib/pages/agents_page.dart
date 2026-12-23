@@ -74,14 +74,18 @@ class _AgentsPageState extends State<AgentsPage> {
                 const SizedBox(height: 8),
                 TextField(controller: nickname, decoration: const InputDecoration(labelText: '昵称（可选）')),
                 const SizedBox(height: 12),
-                Row(
-                  children: [
-                    const Text('角色：'),
-                    Radio<String>(value: 'agent', groupValue: role, onChanged: (v) => setSt(() => role = v ?? 'agent')),
-                    const Text('客服'),
-                    Radio<String>(value: 'admin', groupValue: role, onChanged: (v) => setSt(() => role = v ?? 'agent')),
-                    const Text('管理员'),
-                  ],
+                RadioGroup<String>(
+                  groupValue: role,
+                  onChanged: (v) => setSt(() => role = v ?? 'agent'),
+                  child: const Row(
+                    children: [
+                      Text('角色：'),
+                      Radio<String>(value: 'agent'),
+                      Text('客服'),
+                      Radio<String>(value: 'admin'),
+                      Text('管理员'),
+                    ],
+                  ),
                 ),
               ],
             ),
