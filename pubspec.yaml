@@ -23,10 +23,10 @@ dependencies:
   intl: ^0.19.0
   # 音频：播放程序合成的 WAV 字节流（无外部文件，跟 Web 端 11 种音色一致）
   # 6.x：修复了 iOS 17+ 的 BytesSource 兼容问题，5.2.1 在 iOS 26 上 silent fail
-  audioplayers: ^6.6.0
+  audioplayers: ^6.8.1
   # WebRTC：双端语音通话（visitor 拨号、agent/App 接听）
   # 大依赖 ~50MB iOS framework，但只在通话时占用麦克风+音频
-  flutter_webrtc: ^0.11.7
+  flutter_webrtc: ^1.8.0
   # 图片查看器（聊天记录里的图片点开 → 全屏 + 缩放 + 拖动）
   photo_view: ^0.15.0
   # 客服 iPhone 发图片：拍照 + 相册多选（[041]，对齐 widget/admin）
@@ -42,7 +42,7 @@ dependencies:
   # 获取应用缓存/文档目录路径
   path_provider: ^2.1.4
   # 本地通知（已启用 Android core library desugaring）
-  flutter_local_notifications: ^18.0.1
+  flutter_local_notifications: ^19.5.0
   # 推送（[022] 再加）
   # firebase_core: ^2.27.0
   # firebase_messaging: ^14.7.20
