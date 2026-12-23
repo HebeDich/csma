@@ -18,7 +18,7 @@ dependencies:
   # 状态管理（轻量 Provider）
   provider: ^6.1.1
   # 本地持久化（URL、token、agent）
-  shared_preferences: ^2.2.2
+  shared_preferences: ^2.5.6
   # 时间格式化
   intl: ^0.19.0
   # 音频：播放程序合成的 WAV 字节流（无外部文件，跟 Web 端 11 种音色一致）
@@ -30,7 +30,7 @@ dependencies:
   # 图片查看器（聊天记录里的图片点开 → 全屏 + 缩放 + 拖动）
   photo_view: ^0.15.0
   # 客服 iPhone 发图片：拍照 + 相册多选（[041]，对齐 widget/admin）
-  image_picker: ^1.0.7
+  image_picker: ^1.2.4
   # 客服 iPhone 发任意文件（PDF/Word/任何类型，[041]）
   file_picker: ^8.0.0
   # SVG 图标与矢量资源渲染
