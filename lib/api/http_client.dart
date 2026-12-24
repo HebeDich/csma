@@ -4,26 +4,37 @@ import 'package:dio/dio.dart';
 import '../config/settings.dart';
 import 'models.dart';
 
+/// Refresh 尝试结果三态：
+///   - ok：续期成功，新 token 已落盘
+///   - dead：服务端明确拒绝（401/403/40103/40104/40105），会话已彻底失效需重新登录
+///   - retry：网络超时/断开/5xx 等临时错误，保留本地登录态等待下次重试
+enum TokenRefreshStatus { ok, dead, retry }
+
 /// 全局 HTTP 客户端。每次 baseUrl 变化都重建。
 ///
-/// [064] 加 401 自动 refresh 拦截器解决 [068] iOS App 12h token 过期死循环：
+/// [064] 加 401 自动 refresh 拦截器解决 [068] App token 过期死循环：
 ///   - onError 拦截 401，如果是 token 过期（code=40102）→ 调 /agent/login/refresh
 ///   - refreshTokenLock 互斥锁：多个并发 401 只触发 1 次 refresh
 ///   - refresh 成功 → 自动用新 token 重试原请求
-///   - refresh 失败（grace > 24h 或 agent 禁用）→ 触发 authFailedStream，
-///     上层 main.dart 监听后跳登录页
+///   - refresh 明确失效（dead）→ 触发 authFailedStream，上层监听后跳登录页
+///   - 网络抖动/超时（retry）→ 不清本地登录态，避免误踢回登录页
 class Api {
   static Dio? _dio;
   static String? _baseUrl;
   static String? _token;
 
   // [064] refresh 互斥锁：多个 API 同时 401 → 只调 1 次 /agent/login/refresh
-  static Completer<bool>? _refreshLock;
+  static Completer<TokenRefreshStatus>? _refreshLock;
 
-  // [064] token 完全失效（grace > 24h 或 agent 禁用）→ 广播通知 main.dart 跳登录页
+  // [064] token 完全失效（超过宽限期或账号禁用）→ 广播通知上层跳登录页
   static final StreamController<void> _authFailedController =
       StreamController<void>.broadcast();
   static Stream<void> get authFailedStream => _authFailedController.stream;
+
+  // token 静默刷新成功后广播新 token，同步更新 AppState.token
+  static final StreamController<String> _tokenRefreshedController =
+      StreamController<String>.broadcast();
+  static Stream<String> get tokenRefreshedStream => _tokenRefreshedController.stream;
 
   static Future<Dio> _ensure() async {
     final url = await Settings.getBackendUrl();
@@ -32,7 +43,7 @@ class Api {
       _baseUrl = url;
       _token = token;
       _dio = Dio(BaseOptions(
-        baseUrl: (url ?? '') + '/api',
+        baseUrl: '$url/api',
         connectTimeout: const Duration(seconds: 10),
         receiveTimeout: const Duration(seconds: 15),
         headers: {
@@ -61,17 +72,20 @@ class Api {
           }
           // 区分错误码：
           //   40102 token expired → 走 refresh 流程
-          //   其他 (40101 未登录 / 40103 token 无效) → 直接走 auth failed
+          //   其他 (40101 未登录 / 40103 token 无效 / 40108 被吊销) → 直接走 auth failed
           final code = (res?.data is Map) ? res!.data['code'] : null;
           if (code != 40102) {
             await _onAuthFailed();
             return handler.next(err);
           }
           // 试图 refresh
-          final ok = await _refreshToken();
-          if (!ok) {
-            // refresh 也失败：grace > 24h 或 agent 禁用 → 跳登录
+          final status = await _refreshToken();
+          if (status == TokenRefreshStatus.dead) {
             await _onAuthFailed();
+            return handler.next(err);
+          }
+          if (status == TokenRefreshStatus.retry) {
+            // 网络抖动/服务端临时异常，不清除本地登录态
             return handler.next(err);
           }
           // refresh 成功 → 用新 token 重试原请求一次
@@ -80,11 +94,16 @@ class Api {
             final opts = err.requestOptions;
             opts.headers['Authorization'] = 'Bearer $newToken';
             // 注意：用 fetch 而非 dio.request，避免触发 baseUrl 拼接（opts 里已是完整 path）
-            final retry = await _dio!.fetch(opts);
+            final retryDio = await _ensure();
+            final retry = await retryDio.fetch(opts);
             return handler.resolve(retry);
+          } on DioException catch (retryErr) {
+            // 仅当重试依然返回 401 时才判定登录失效；普通网络波动不清本地 session
+            if (retryErr.response?.statusCode == 401) {
+              await _onAuthFailed();
+            }
+            return handler.next(retryErr);
           } catch (_) {
-            // 重试失败也走 authFailed
-            await _onAuthFailed();
             return handler.next(err);
           }
         },
@@ -95,23 +114,26 @@ class Api {
 
   /// [064] 用现有 token 换新 token。
   /// 并发安全：_refreshLock 互斥锁防多个 401 同时触发；同一时刻只 1 次 refresh。
-  /// 返回 true=成功（新 token 已 setAgentToken），false=失败（应跳登录页）。
-  static Future<bool> _refreshToken() async {
+  static Future<TokenRefreshStatus> _refreshToken() async {
     // 已经在 refresh 中：等待并复用结果
     if (_refreshLock != null) {
       return _refreshLock!.future;
     }
-    final lock = Completer<bool>();
+    final lock = Completer<TokenRefreshStatus>();
     _refreshLock = lock;
     try {
       final oldToken = await Settings.getAgentToken();
       if (oldToken == null || oldToken.isEmpty) {
-        lock.complete(false);
-        return false;
+        lock.complete(TokenRefreshStatus.dead);
+        return TokenRefreshStatus.dead;
       }
-      // 单独的 Dio 不带 interceptor，避免无限递归（refresh 失败再触发 401 拦截再 refresh…）
+      // 总是实时读取 backendUrl，避免 _ensure() 未初始化或 invalidate() 后 _baseUrl 为 null
+      final baseUrl = (_baseUrl != null && _baseUrl!.isNotEmpty)
+          ? _baseUrl!
+          : await Settings.getBackendUrl();
+      // 单独的 Dio 不带 interceptor，避免无限递归
       final tmpDio = Dio(BaseOptions(
-        baseUrl: (_baseUrl ?? '') + '/api',
+        baseUrl: '$baseUrl/api',
         connectTimeout: const Duration(seconds: 10),
         receiveTimeout: const Duration(seconds: 10),
         headers: {
@@ -122,9 +144,25 @@ class Api {
       Response r;
       try {
         r = await tmpDio.post('/agent/login/refresh');
+      } on DioException catch (e) {
+        final st = e.response?.statusCode;
+        final body = e.response?.data;
+        final code = (body is Map) ? body['code'] : null;
+        if (st == 401 ||
+            st == 403 ||
+            code == 40101 ||
+            code == 40103 ||
+            code == 40104 ||
+            code == 40105 ||
+            code == 40108) {
+          lock.complete(TokenRefreshStatus.dead);
+          return TokenRefreshStatus.dead;
+        }
+        lock.complete(TokenRefreshStatus.retry);
+        return TokenRefreshStatus.retry;
       } catch (_) {
-        lock.complete(false);
-        return false;
+        lock.complete(TokenRefreshStatus.retry);
+        return TokenRefreshStatus.retry;
       }
       if (r.statusCode == 200 && r.data is Map && r.data['code'] == 0) {
         final newToken = r.data['token'] as String?;
@@ -132,15 +170,21 @@ class Api {
           await Settings.setAgentToken(newToken);
           // 强制下次 _ensure() 重建 Dio 拿新 token header
           invalidate();
-          lock.complete(true);
-          return true;
+          _tokenRefreshedController.add(newToken);
+          lock.complete(TokenRefreshStatus.ok);
+          return TokenRefreshStatus.ok;
         }
       }
-      lock.complete(false);
-      return false;
+      final code = (r.data is Map) ? r.data['code'] : null;
+      if (code == 40101 || code == 40103 || code == 40104 || code == 40105 || code == 40108) {
+        lock.complete(TokenRefreshStatus.dead);
+        return TokenRefreshStatus.dead;
+      }
+      lock.complete(TokenRefreshStatus.retry);
+      return TokenRefreshStatus.retry;
     } catch (_) {
-      lock.complete(false);
-      return false;
+      lock.complete(TokenRefreshStatus.retry);
+      return TokenRefreshStatus.retry;
     } finally {
       // 100ms 后释放锁，给等待中的 caller 一点时间拿到结果再清
       Future.delayed(const Duration(milliseconds: 100), () {
@@ -149,17 +193,20 @@ class Api {
     }
   }
 
-  /// [064] 公开入口给 ws_client.dart 主动 refresh 用（WSS 连接前检查 exp）
-  static Future<bool> refreshTokenPublic() async {
+  /// [064] 公开入口给 ws_client.dart / app_state.dart 主动 refresh 用
+  static Future<TokenRefreshStatus> refreshTokenPublic() async {
     return _refreshToken();
   }
 
-  /// token 完全失效 → 清 session + 广播让 main.dart 跳登录页
+  /// token 完全失效 → 清 session + 广播让上层跳登录页
   static Future<void> _onAuthFailed() async {
     await Settings.clearSession();
     invalidate();
     _authFailedController.add(null);
   }
+
+  /// 供 WS 等外部在服务端明确拒绝 token 时触发统一登出
+  static Future<void> notifyAuthFailed() => _onAuthFailed();
 
   /// 当 token 或 url 变化时主动清掉单例。
   static void invalidate() {
@@ -307,9 +354,12 @@ class Api {
         await _onAuthFailed();
         rethrow;
       }
-      final ok = await _refreshToken();
-      if (!ok) {
+      final status = await _refreshToken();
+      if (status == TokenRefreshStatus.dead) {
         await _onAuthFailed();
+        rethrow;
+      }
+      if (status == TokenRefreshStatus.retry) {
         rethrow;
       }
       // 使用刷新后的新 Token 重新执行一次流式下载
@@ -730,9 +780,12 @@ class Api {
       await doPostExport();
     } on DioException catch (e) {
       if (e.response?.statusCode != 401) rethrow;
-      final ok = await _refreshToken();
-      if (!ok) {
+      final status = await _refreshToken();
+      if (status == TokenRefreshStatus.dead) {
         await _onAuthFailed();
+        rethrow;
+      }
+      if (status == TokenRefreshStatus.retry) {
         rethrow;
       }
       try {

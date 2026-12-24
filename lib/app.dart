@@ -1,14 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'state/app_state.dart';
-import 'pages/server_setup_page.dart';
 import 'pages/login_page.dart';
 import 'pages/home_page.dart';
 
-/// 顶层路由：根据 AppState 决定显示哪个根页面
-///   - 没有 backendUrl   → 服务器配置页
+/// 顶层路由：后端地址已固定，按登录态直接进入登录页或主页
 ///   - 没有 token        → 登录页
-///   - 都有              → 主页（底部 Tab）
+///   - 已登录            → 主页（底部 Tab）
 class CustomServiceApp extends StatelessWidget {
   static final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
@@ -40,9 +38,6 @@ class _Root extends StatelessWidget {
   Widget build(BuildContext context) {
     return Consumer<AppState>(
       builder: (ctx, state, _) {
-        if (state.backendUrl == null || state.backendUrl!.isEmpty) {
-          return const ServerSetupPage();
-        }
         if (state.token == null || state.token!.isEmpty || state.agent == null) {
           return const LoginPage();
         }

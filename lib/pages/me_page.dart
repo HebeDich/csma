@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../api/notification_service.dart';
+import '../config/settings.dart';
 import '../state/app_state.dart';
 import 'history_page.dart';
 import 'agents_page.dart';
@@ -65,8 +66,8 @@ class MePage extends StatelessWidget {
           _tile(
             icon: Icons.link,
             title: '后端地址',
-            subtitle: state.backendUrl ?? '',
-            onTap: () => _confirmSwitch(context),
+            subtitle: state.backendUrl ?? Settings.fixedBackendUrl,
+            trailing: const SizedBox.shrink(),
           ),
           _tile(
             icon: Icons.health_and_safety_outlined,
@@ -181,28 +182,6 @@ class MePage extends StatelessWidget {
         subtitle: subtitle != null ? Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis) : null,
         trailing: trailing ?? const Icon(Icons.chevron_right),
         onTap: onTap,
-      ),
-    );
-  }
-
-  void _confirmSwitch(BuildContext context) {
-    final state = context.read<AppState>();
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('切换服务器'),
-        content: const Text('切换后会自动退出当前账号。确定要切换吗？'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          FilledButton(
-            onPressed: () async {
-              Navigator.pop(ctx);
-              await NotificationService.instance.stopKeepAlive();
-              await state.setBackend('');
-            },
-            child: const Text('切换'),
-          ),
-        ],
       ),
     );
   }

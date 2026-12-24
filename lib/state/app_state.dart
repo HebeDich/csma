@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import '../api/http_client.dart';
@@ -155,28 +156,65 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
   }
 
-  // [064] 监听 Api.authFailedStream：token 完全失效（grace > 24h / agent 禁用）时
-  // 自动 logout 让顶层 _Root 跳到 LoginPage。
+  // [064] 监听 Api.authFailedStream：token 完全失效（超过宽限期 / agent 禁用）时
+  // 自动清理本地会话让顶层 _Root 跳到 LoginPage（不调 /agent/logout，避免吊销其他端会话）。
   StreamSubscription<void>? _authFailedSub;
+  StreamSubscription<String>? _tokenRefreshedSub;
 
   Future<void> bootstrap() async {
     backendUrl = await Settings.getBackendUrl();
     token = await Settings.getAgentToken();
     final a = await Settings.getAgent();
     if (a != null) agent = Agent.fromJson(a);
-    // [064] 订阅 401 失效广播（http_client.dart Dio interceptor 触发）
+    // [064] 订阅 401 失效广播（http_client.dart / ws_client.dart 触发）
     _authFailedSub ??= Api.authFailedStream.listen((_) async {
-      // 已经在 logout 路径里了就跳过
       if (token == null) return;
-      await logout();
+      await logout(revokeServer: false);
+    });
+    // 订阅 token 静默刷新广播，同步内存与 WS 实例中的最新 token
+    _tokenRefreshedSub ??= Api.tokenRefreshedStream.listen((newToken) {
+      if (newToken.isEmpty) return;
+      token = newToken;
+      _ws?.updateToken(newToken);
+      notifyListeners();
     });
     notifyListeners();
+  }
+
+  /// 在恢复前台等时机检查当前 token 是否临期/过期，静默续期。
+  Future<void> ensureFreshToken() async {
+    final tk = token;
+    if (tk == null || tk.isEmpty) return;
+    if (!_isTokenExpiringSoon(tk)) return;
+    final status = await Api.refreshTokenPublic();
+    if (status == TokenRefreshStatus.dead) {
+      await Api.notifyAuthFailed();
+    }
+  }
+
+  static bool _isTokenExpiringSoon(String jwt) {
+    try {
+      final parts = jwt.split('.');
+      if (parts.length != 3) return false;
+      var payload = parts[1].replaceAll('-', '+').replaceAll('_', '/');
+      payload = payload.padRight(payload.length + (4 - payload.length % 4) % 4, '=');
+      final decoded = jsonDecode(utf8.decode(base64.decode(payload)));
+      if (decoded is Map && decoded['exp'] is int) {
+        final expMs = (decoded['exp'] as int) * 1000;
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        // 距离过期不足 1 天时主动续期（配合 7 天 TTL，日常使用基本不会等到真正过期）
+        return (expMs - nowMs) < const Duration(hours: 24).inMilliseconds;
+      }
+    } catch (_) {}
+    return false;
   }
 
   @override
   void dispose() {
     _authFailedSub?.cancel();
     _authFailedSub = null;
+    _tokenRefreshedSub?.cancel();
+    _tokenRefreshedSub = null;
     _typingGcTimer?.cancel();
     _typingGcTimer = null;
     filterMode.dispose();
@@ -220,8 +258,10 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> logout() async {
-    await Api.logout();
+  Future<void> logout({bool revokeServer = true}) async {
+    if (revokeServer) {
+      await Api.logout();
+    }
     stopWs();
     try {
       await NotificationService.instance.stopKeepAlive();
@@ -253,35 +293,8 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> setBackend(String url) async {
-    await Settings.setBackendUrl(url);
-    backendUrl = url;
-    // 切换服务器 → 清掉旧 session 并停止保活服务/来电通知
-    stopWs();
-    try {
-      await NotificationService.instance.stopKeepAlive();
-      await NotificationService.instance.cancelIncomingCallNotification();
-    } catch (_) {}
-    convs.clear();
-    activeConv = null;
-    messages = [];
-    _msgCache.clear();                   // [070] 换服务器清内存缓存
-    _readOnlyOwnerByConv.clear();
-    _hasMoreHistory.clear();
-    _loadingMoreHistory.clear();
-    _drafts.clear();
-    _visitorTypingUntil.clear();
-    _typingGcTimer?.cancel();
-    _typingGcTimer = null;
-    sites = [];
-    tags = [];
-    quickReplies = [];
-    convsTotal = 0;
-    hasMoreConvs = false;
-    loadingMoreConvs = false;
-    await Settings.clearMessageCache();  // [070] 清持久化缓存（不同服务器数据不能串）
-    token = null;
-    agent = null;
-    Api.invalidate();
+    // 后端地址固定为 Settings.fixedBackendUrl，不再支持切换。
+    backendUrl = Settings.fixedBackendUrl;
     notifyListeners();
   }
 

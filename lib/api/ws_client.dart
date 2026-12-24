@@ -77,19 +77,22 @@ class AgentWS {
 
     try {
       // [064] 连接前主动检查 token 是否快过期（距 exp < 5min）→ 先 refresh
-      // 这是解决 [068] 的关键路径：WSS handshake 401 时 Flutter 拿不到自定义 close code，
-      // 所以必须客户端自己提前判断。
+      // 区分三态：ok 更新 token；retry 保留登录态并退避重连；dead 才停止并通知上层回登录页。
       if (_shouldRefreshToken()) {
-        final ok = await Api.refreshTokenPublic();
-        if (ok) {
+        final status = await Api.refreshTokenPublic();
+        if (status == TokenRefreshStatus.ok) {
           final newToken = await Settings.getAgentToken();
           if (newToken != null && newToken.isNotEmpty) {
             _token = newToken;
           }
+        } else if (status == TokenRefreshStatus.retry) {
+          _isConnecting = false;
+          if (_shouldRun) _scheduleReconnect();
+          return;
         } else {
-          // refresh 失败 → 不再重连，等 Api authFailedStream 触发 main.dart 跳登录页
           _isConnecting = false;
           stop();
+          await Api.notifyAuthFailed();
           return;
         }
       }
@@ -148,14 +151,15 @@ class AgentWS {
     }
     if (closeCode == 4002) {
       stop();
+      Api.notifyAuthFailed();
       return;
     }
     if (_shouldRun) _scheduleReconnect();
   }
 
   Future<void> _refreshAndReconnect() async {
-    final ok = await Api.refreshTokenPublic();
-    if (ok) {
+    final status = await Api.refreshTokenPublic();
+    if (status == TokenRefreshStatus.ok) {
       final newToken = await Settings.getAgentToken();
       if (newToken != null && newToken.isNotEmpty) {
         _token = newToken;
@@ -164,8 +168,20 @@ class AgentWS {
         return;
       }
     }
-    // refresh 失败：不再死循环重连
+    if (status == TokenRefreshStatus.retry) {
+      if (_shouldRun) _scheduleReconnect();
+      return;
+    }
+    // 服务端明确拒绝：不再死循环重连，通知上层回登录页
     stop();
+    await Api.notifyAuthFailed();
+  }
+
+  /// 更新外部刷新后的最新 token，供下次重连直接携带。
+  void updateToken(String newToken) {
+    if (newToken.isNotEmpty) {
+      _token = newToken;
+    }
   }
 
   /// [064] 检测 token 距离过期 < 5 分钟。

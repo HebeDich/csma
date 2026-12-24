@@ -6,35 +6,58 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// 设计：单实例 ChangeNotifier 外面套；这里只暴露 async getter/setter。
 /// 切换服务器时会自动清掉 token + agent（强制重新登录）。
 class Settings {
-  static const _keyBackendUrl = 'backend_url';
+  /// 固定后端服务地址，不再要求用户手动填写或切换服务器。
+  static const String fixedBackendUrl = 'https://cs.wanai.de';
+
   static const _keyAgentToken = 'agent_token';
   static const _keyAgentJson = 'agent_json';
+  static const _keySavedUsername = 'saved_username';
+  static const _keySavedPassword = 'saved_password';
+  static const _keyRememberCredentials = 'remember_credentials';
 
   static Future<SharedPreferences> get _sp => SharedPreferences.getInstance();
 
-  // ===== backend URL =====
-  static Future<String?> getBackendUrl() async {
-    return (await _sp).getString(_keyBackendUrl);
+  // ===== backend URL（固定） =====
+  static Future<String> getBackendUrl() async => fixedBackendUrl;
+
+  static Future<void> setBackendUrl(String url) async {}
+
+  static Future<void> clearBackendUrl() async {}
+
+  // ===== 记住账号密码 =====
+  static Future<bool> getRememberCredentials() async {
+    return (await _sp).getBool(_keyRememberCredentials) ?? true;
   }
 
-  static Future<void> setBackendUrl(String url) async {
+  static Future<String> getSavedUsername() async {
+    return (await _sp).getString(_keySavedUsername) ?? '';
+  }
+
+  static Future<String> getSavedPassword() async {
+    return (await _sp).getString(_keySavedPassword) ?? '';
+  }
+
+  static Future<void> saveLoginCredentials({
+    required String username,
+    required String password,
+    required bool remember,
+  }) async {
     final sp = await _sp;
-    // 规范化：去掉末尾 / 和空白
-    final normalized = url.trim().replaceAll(RegExp(r'/+$'), '');
-    final old = sp.getString(_keyBackendUrl);
-    await sp.setString(_keyBackendUrl, normalized);
-    // 切换到新服务器 → 自动登出（旧 token 跟原服务器走，新服务器无效）
-    if (old != null && old != normalized) {
-      await sp.remove(_keyAgentToken);
-      await sp.remove(_keyAgentJson);
+    await sp.setBool(_keyRememberCredentials, remember);
+    final trimmedUser = username.trim();
+    if (trimmedUser.isNotEmpty) {
+      await sp.setString(_keySavedUsername, trimmedUser);
+    }
+    if (remember) {
+      await sp.setString(_keySavedPassword, password);
+    } else {
+      await sp.remove(_keySavedPassword);
     }
   }
 
-  static Future<void> clearBackendUrl() async {
+  static Future<void> clearSavedPassword() async {
     final sp = await _sp;
-    await sp.remove(_keyBackendUrl);
-    await sp.remove(_keyAgentToken);
-    await sp.remove(_keyAgentJson);
+    await sp.remove(_keySavedPassword);
   }
 
   // ===== Agent session =====

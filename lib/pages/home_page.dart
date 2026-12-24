@@ -36,6 +36,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final s = context.read<AppState>();
       _state = s;
       s.setAppForeground(true);
+      s.ensureFreshToken();
       s.startWs();
       s.refreshConvs();
       s.loadAgentSound();
@@ -132,6 +133,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final fg = state == AppLifecycleState.resumed;
     _state?.setAppForeground(fg);
     if (fg) {
+      _state?.ensureFreshToken();
       _state?.refreshConvs();
     }
   }
