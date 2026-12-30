@@ -685,33 +685,47 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  // 标记答得不对：只下架对应知识并标错该条消息，绝不把会话改为 human / pending_human。
+  // 转人工只能由访客手动点按钮，或客服自己手动接管会话。
   Future<String?> rejectAiReply(String convId, Message msg) async {
     try {
       final res = await Api.rejectAiReply(msg.id);
       if (res['code'] != 0) {
         return res['msg']?.toString() ?? '操作失败';
       }
-      final cacheKey = _cacheKeyForConvId(convId);
-      final list = _msgCache[cacheKey] ?? _msgCache[convId];
-      if (list != null) {
-        final idx = list.indexWhere((m) => m.id == msg.id);
-        if (idx >= 0) {
-          list[idx] = list[idx].copyWith(aiRejected: true);
-          if (activeConv != null && _cacheKeyForConv(activeConv!) == cacheKey) {
-            messages = list;
-          }
-          _persist(cacheKey);
-        }
-      }
-      final targetConv = findConvById(convId);
-      if (targetConv != null) {
-        _replaceConv(targetConv.copyWith(botState: 'human'));
-      }
-      notifyListeners();
+      _applyLocalAiRejected(convId, msg.id);
       return null;
     } catch (e) {
       return '提交纠错失败：$e';
     }
+  }
+
+  void _applyLocalAiRejected(String convId, String msgId) {
+    final keys = <String>{
+      _cacheKeyForConvId(convId),
+      if (activeConv != null) _cacheKeyForConv(activeConv!),
+    };
+    var touched = false;
+    bool markInList(List<Message>? list) {
+      if (list == null) return false;
+      var changed = false;
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].id == msgId && !list[i].aiRejected) {
+          list[i] = list[i].copyWith(aiRejected: true);
+          changed = true;
+        }
+      }
+      return changed;
+    }
+
+    for (final key in keys) {
+      if (markInList(_msgCache[key])) {
+        touched = true;
+        _persist(key);
+      }
+    }
+    if (markInList(messages)) touched = true;
+    if (touched) notifyListeners();
   }
 
   Future<String?> recallMessage(String convId, Message msg) async {
@@ -1393,6 +1407,14 @@ class AppState extends ChangeNotifier {
     final myId = agent?.id.toString() ?? '';
     final convId = env['conv']?.toString() ?? '';
 
+    if (type == 'ai_rejected') {
+      final extra = env['extra'] is Map ? Map<String, dynamic>.from(env['extra'] as Map) : null;
+      final targetMsgId = (extra?['msg_id'] ?? env['id'])?.toString() ?? '';
+      if (targetMsgId.isNotEmpty && convId.isNotEmpty) {
+        _applyLocalAiRejected(convId, targetMsgId);
+      }
+      return;
+    }
     if (type == 'read') {
       final from = env['from']?.toString() ?? '';
       final fromAgent = from.startsWith('agent:');
@@ -1531,6 +1553,43 @@ class AppState extends ChangeNotifier {
 
     final activeKey = activeConv != null ? _cacheKeyForConv(activeConv!) : '';
     final incomingKey = _cacheKeyForConvId(convId);
+    // 静默浏览轨迹：page_navigation 只并入聊天记录与 last_page，不刷新 updatedAt/未读/声音/通知。
+    if (isPageNav) {
+      final vid = extra?['visitor_id']?.toString() ?? '';
+      Conversation? target;
+      for (final c in convs) {
+        if (c.id == convId || (vid.isNotEmpty && c.visitorId == vid)) {
+          target = c;
+          break;
+        }
+      }
+      if (target == null && activeConv != null &&
+          (activeConv!.id == convId || (vid.isNotEmpty && activeConv!.visitorId == vid))) {
+        target = activeConv;
+      }
+      if (target != null) {
+        final tKey = _cacheKeyForConv(target);
+        final cached = _msgCache[tKey] ?? <Message>[];
+        upsertMsg(cached, m);
+        _msgCache[tKey] = cached;
+        _persist(tKey);
+        if (activeConv != null && _cacheKeyForConv(activeConv!) == tKey) {
+          messages = cached;
+        }
+        if (m.pageUrl.isNotEmpty) {
+          final updated = target.copyWith(lastPage: m.pageUrl);
+          _replaceConv(updated, resort: false);
+          if (activeConv != null && activeConv!.visitorId == updated.visitorId) {
+            activeConv = activeConv!.copyWith(lastPage: m.pageUrl);
+          }
+        }
+        notifyListeners();
+      } else if (vid.isNotEmpty) {
+        refreshConvs();
+      }
+      return;
+    }
+
     if (activeConv != null && (convId == activeConv!.id || (activeKey.isNotEmpty && incomingKey == activeKey))) {
       final cached = _msgCache[activeKey];
       if (cached != null) {

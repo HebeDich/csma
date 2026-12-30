@@ -242,8 +242,8 @@ class _ChatPageState extends State<ChatPage> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('标记答得不对并转人工'),
-        content: const Text('确认标记该条 AI 回复有误，并将当前会话立即转为人工接待吗？'),
+        title: const Text('标记这条答得不对'),
+        content: const Text('仅下架对应知识条目并标记这条回复有误（后续不再引用）。\n\n不会自动转人工，也不会改变当前 AI / 人工接待状态。如需人工处理，请自行点击「接管」回复访客，或由访客自己点击「转人工客服」按钮。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -251,7 +251,7 @@ class _ChatPageState extends State<ChatPage> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('确认转人工'),
+            child: const Text('下架并标记'),
           ),
         ],
       ),
@@ -259,7 +259,7 @@ class _ChatPageState extends State<ChatPage> {
     if (confirmed != true || !mounted) return;
     final err = await context.read<AppState>().rejectAiReply(conv.id, msg);
     if (!mounted) return;
-    _showSnack(err ?? '已标记纠错并转人工接待');
+    _showSnack(err ?? '已标记答错并下架知识（会话接待状态未改变）');
   }
 
   Future<void> _handleMoreAction(Conversation conv, String action) async {

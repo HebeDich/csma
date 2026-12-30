@@ -188,7 +188,7 @@ class MessageBubble extends StatelessWidget {
               Icon(Icons.support_agent, size: 13, color: Color(0xFF047857)),
               SizedBox(width: 4),
               Text(
-                '答得不对 · 转人工',
+                '标记答错',
                 style: TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
@@ -291,7 +291,7 @@ class MessageBubble extends StatelessWidget {
             if (canRejectAi)
               ListTile(
                 leading: const Icon(Icons.support_agent, color: Color(0xFF059669)),
-                title: const Text('答得不对（转人工）'),
+                title: const Text('标记答得不对（不自动转人工）'),
                 onTap: () {
                   Navigator.pop(ctx);
                   onRejectAi!();

@@ -1,7 +1,7 @@
 name: custom_service_app
 description: Custom Service 客服工作台 - Flutter 双端 App (iOS + Android)
 publish_to: 'none'
-version: 0.1.0+1
+version: 1.2.0+3
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
