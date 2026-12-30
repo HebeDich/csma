@@ -278,7 +278,7 @@ class UpdateService {
         }
       }
       if (tag.isEmpty) return null;
-      return _enrichWithManifest(_makeTagInfo(tag), proxyPrefix: proxyPrefix);
+      return await _enrichWithManifest(_makeTagInfo(tag), proxyPrefix: proxyPrefix);
     } on Exception {
       return null;
     }
