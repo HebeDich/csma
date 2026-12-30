@@ -101,7 +101,7 @@ object AppUpdater {
     @Suppress("DEPRECATION")
     fun inspectApk(context: Context, file: File): Map<String, Any> {
         val pm = context.packageManager
-        val archive: PackageInfo? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val archive: PackageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             pm.getPackageArchiveInfo(file.absolutePath, PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()))
         } else {
             @Suppress("DEPRECATION")
