@@ -6,6 +6,153 @@ library;
 
 const String kUpdateGithubRepo = 'HebeDich/csma';
 const String kExpectedAndroidPackage = 'com.customservice.custom_service_app';
+const String kGithubProxyDirectId = 'direct';
+const String kGithubProxyCustomId = 'custom';
+
+/// GitHub 下载代理预设项。
+class GithubProxyOption {
+  final String id;
+  final String name;
+  final String prefix;
+  final String description;
+
+  const GithubProxyOption({
+    required this.id,
+    required this.name,
+    required this.prefix,
+    required this.description,
+  });
+
+  bool get isDirect => prefix.isEmpty;
+}
+
+/// 常见常用的 GitHub 下载代理预设列表（含直连）。
+/// 公共代理节点由第三方维护，可用性与速度会随网络环境波动，支持用户随时切换或填写自定义代理。
+const List<GithubProxyOption> kDefaultGithubProxies = [
+  GithubProxyOption(
+    id: kGithubProxyDirectId,
+    name: '直连 GitHub',
+    prefix: '',
+    description: '不使用代理，适合海外或已配置代理网络',
+  ),
+  GithubProxyOption(
+    id: 'gh_proxy_com',
+    name: 'gh-proxy.com',
+    prefix: 'https://gh-proxy.com/',
+    description: '常用公共加速节点（推荐）',
+  ),
+  GithubProxyOption(
+    id: 'ghfast_top',
+    name: 'ghfast.top',
+    prefix: 'https://ghfast.top/',
+    description: '常用 GitHub 文件加速节点',
+  ),
+  GithubProxyOption(
+    id: 'hk_gh_proxy',
+    name: 'hk.gh-proxy.com',
+    prefix: 'https://hk.gh-proxy.com/',
+    description: '香港加速线路',
+  ),
+  GithubProxyOption(
+    id: 'ghproxy_net',
+    name: 'ghproxy.net',
+    prefix: 'https://ghproxy.net/',
+    description: '常用公共镜像加速',
+  ),
+  GithubProxyOption(
+    id: 'gh_llkk_cc',
+    name: 'gh.llkk.cc',
+    prefix: 'https://gh.llkk.cc/',
+    description: '备用公共加速节点',
+  ),
+  GithubProxyOption(
+    id: 'gh_ddlc_top',
+    name: 'gh.ddlc.top',
+    prefix: 'https://gh.ddlc.top/',
+    description: '备用公共加速节点',
+  ),
+  GithubProxyOption(
+    id: 'v6_gh_proxy',
+    name: 'v6.gh-proxy.com',
+    prefix: 'https://v6.gh-proxy.com/',
+    description: 'IPv6 优化加速节点',
+  ),
+];
+
+const Set<String> _kGithubProxyableHosts = {
+  'github.com',
+  'raw.githubusercontent.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+};
+
+/// 规范化代理前缀：
+/// - 空字符串表示直连，返回 `''`；
+/// - 合法地址自动补齐 `https://`（若未填协议）与末尾 `/`，并折叠多余末尾斜杠；
+/// - 非法地址返回 `null`。
+String? normalizeGithubProxyPrefix(String raw) {
+  var s = raw.trim();
+  if (s.isEmpty) return '';
+  if (RegExp(r'\s').hasMatch(s)) return null;
+  if (!s.contains('://')) {
+    if (s.startsWith('/')) return null;
+    s = 'https://$s';
+  }
+  final uri = Uri.tryParse(s);
+  if (uri == null) return null;
+  final scheme = uri.scheme.toLowerCase();
+  if (scheme != 'http' && scheme != 'https') return null;
+  if (uri.host.isEmpty) return null;
+  if (!uri.host.contains('.') && uri.host.toLowerCase() != 'localhost') return null;
+  if (uri.hasQuery || uri.hasFragment) return null;
+
+  var cleaned = s.replaceFirst(RegExp(r'/+$'), '');
+  return '$cleaned/';
+}
+
+/// 判断 URL 是否属于可通过 GitHub 下载代理加速的地址。
+bool isGithubProxyableUrl(String url) {
+  final uri = Uri.tryParse(url.trim());
+  if (uri == null) return false;
+  final scheme = uri.scheme.toLowerCase();
+  if (scheme != 'http' && scheme != 'https') return false;
+  return _kGithubProxyableHosts.contains(uri.host.toLowerCase());
+}
+
+/// 按所选代理前缀改写 GitHub 下载链接：
+/// - 代理为空或非法时返回原链接；
+/// - 非 GitHub 域名（例如自定义 CDN）保持原样；
+/// - 已包含该代理前缀时不重复拼接。
+String applyGithubProxy(String url, String proxyPrefix) {
+  final target = url.trim();
+  if (target.isEmpty) return '';
+  final normPrefix = normalizeGithubProxyPrefix(proxyPrefix);
+  if (normPrefix == null || normPrefix.isEmpty) return target;
+  if (target.toLowerCase().startsWith(normPrefix.toLowerCase())) return target;
+  if (!isGithubProxyableUrl(target)) return target;
+  return '$normPrefix$target';
+}
+
+/// 根据代理前缀查找对应的内置预设（未匹配则为自定义代理，返回 null）。
+GithubProxyOption? findGithubProxyOptionByPrefix(String prefix) {
+  final norm = normalizeGithubProxyPrefix(prefix) ?? '';
+  final lower = norm.toLowerCase();
+  for (final opt in kDefaultGithubProxies) {
+    if (opt.prefix.toLowerCase() == lower) return opt;
+  }
+  return null;
+}
+
+/// 用于界面展示的代理名称。
+String displayGithubProxyLabel(String prefix) {
+  final norm = normalizeGithubProxyPrefix(prefix) ?? '';
+  if (norm.isEmpty) return '直连 GitHub';
+  final preset = findGithubProxyOptionByPrefix(norm);
+  if (preset != null) return preset.name;
+  final uri = Uri.tryParse(norm);
+  if (uri != null && uri.host.isNotEmpty) return '自定义（${uri.host}）';
+  return '自定义代理';
+}
 
 class SemverParts {
   final int major;

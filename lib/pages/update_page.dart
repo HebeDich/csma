@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../api/update_logic.dart';
 import '../api/update_service.dart';
 
 /// 检查更新与在线升级页：
@@ -37,6 +38,10 @@ class _AppUpdatePageState extends State<AppUpdatePage> with WidgetsBindingObserv
   bool _canInstallPackages = true;
   bool _waitingPermissionForInstall = false;
 
+  String _proxyPrefix = '';
+  String _customProxy = '';
+  Map<String, ProxyTestResult> _proxyTestResults = {};
+
   CancelToken? _cancelToken;
 
   @override
@@ -63,12 +68,62 @@ class _AppUpdatePageState extends State<AppUpdatePage> with WidgetsBindingObserv
   Future<void> _init() async {
     final installed = await _service.getInstalledInfo();
     final canInstall = await _service.canRequestPackageInstalls();
+    final proxyPrefix = await _service.getProxyPrefix();
+    final customProxy = await _service.getCustomProxy();
     if (!mounted) return;
     setState(() {
       _installed = installed;
       _canInstallPackages = canInstall;
+      _proxyPrefix = proxyPrefix;
+      _customProxy = customProxy;
     });
     await _checkUpdate();
+  }
+
+  Future<void> _openProxyPicker() async {
+    if (_downloading) return;
+    final sel = await showModalBottomSheet<_ProxySelection>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (_) => _ProxyPickerSheet(
+        service: _service,
+        currentPrefix: _proxyPrefix,
+        initialCustomProxy: _customProxy,
+        probeTargetUrl: _checkResult?.latest?.updateJsonUrl,
+        initialResults: _proxyTestResults,
+        onResultsUpdated: (results) {
+          if (!mounted) return;
+          setState(() => _proxyTestResults = results);
+        },
+      ),
+    );
+    if (sel == null || !mounted) return;
+    try {
+      await _service.setProxyPrefix(sel.prefix);
+      if (sel.isCustom) {
+        await _service.setCustomProxy(sel.prefix);
+      }
+      if (!mounted) return;
+      final changed = sel.prefix != _proxyPrefix;
+      setState(() {
+        _proxyPrefix = sel.prefix;
+        if (sel.isCustom) _customProxy = sel.prefix;
+        if (changed) _errorText = '';
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已切换下载线路：${displayGithubProxyLabel(sel.prefix)}')),
+      );
+      if (changed && _checkResult == null && !_checking) {
+        await _checkUpdate();
+      }
+    } on Exception catch (e) {
+      if (!mounted) return;
+      setState(() => _errorText = _friendlyError(e));
+    }
   }
 
   Future<void> _refreshPermissionAndMaybeContinue() async {
@@ -86,11 +141,11 @@ class _AppUpdatePageState extends State<AppUpdatePage> with WidgetsBindingObserv
     if (e is DioException) {
       if (e.type == DioExceptionType.cancel) return '已取消下载';
       if (e.type == DioExceptionType.connectionTimeout || e.type == DioExceptionType.receiveTimeout) {
-        return '网络连接超时，请稍后重试或换用 Wi-Fi/流量网络';
+        return '网络连接超时，建议在上方切换「下载代理线路」后重试';
       }
       final code = e.response?.statusCode;
-      if (code != null) return '请求失败（HTTP $code），请稍后重试';
-      return '网络请求失败：请检查网络能否访问更新服务器';
+      if (code != null) return '请求失败（HTTP $code），可尝试切换其他下载代理线路后重试';
+      return '网络请求失败：请检查网络或在上方切换「下载代理线路」后重试';
     }
     return '操作失败：$e';
   }
@@ -105,7 +160,7 @@ class _AppUpdatePageState extends State<AppUpdatePage> with WidgetsBindingObserv
       _exportedLocation = '';
     });
     try {
-      final res = await _service.checkForUpdate();
+      final res = await _service.checkForUpdate(proxyPrefix: _proxyPrefix);
       if (!mounted) return;
       setState(() {
         _installed = res.current;
@@ -138,12 +193,13 @@ class _AppUpdatePageState extends State<AppUpdatePage> with WidgetsBindingObserv
       _errorText = '';
       _exportedLocation = '';
       _apk = null;
-      _statusText = '正在下载安装包…';
+      _statusText = '正在通过「${displayGithubProxyLabel(_proxyPrefix)}」下载安装包…';
     });
     _cancelToken = CancelToken();
     try {
       final apk = await _service.downloadAndVerify(
         info,
+        proxyPrefix: _proxyPrefix,
         cancelToken: _cancelToken,
         onProgress: (received, total) {
           if (!mounted) return;
@@ -260,10 +316,10 @@ class _AppUpdatePageState extends State<AppUpdatePage> with WidgetsBindingObserv
     }
   }
 
-  void _copyUrl(String url) {
+  void _copyUrl(String url, {String? tip}) {
     Clipboard.setData(ClipboardData(text: url));
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('下载链接已复制，可粘贴到手机浏览器下载')),
+      SnackBar(content: Text(tip ?? '下载链接已复制，可粘贴到手机浏览器下载')),
     );
   }
 
@@ -299,6 +355,40 @@ class _AppUpdatePageState extends State<AppUpdatePage> with WidgetsBindingObserv
                     ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
                     : const Icon(Icons.refresh, size: 18),
                 label: Text(_checking ? '检查中' : '重新检查'),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Card(
+            elevation: 0,
+            color: Colors.white,
+            child: ListTile(
+              onTap: _downloading ? null : _openProxyPicker,
+              leading: const CircleAvatar(
+                backgroundColor: Color(0xFFECFDF5),
+                child: Icon(Icons.speed_rounded, color: Color(0xFF059669)),
+              ),
+              title: const Text('下载代理线路', style: TextStyle(fontSize: 14, color: Colors.grey)),
+              subtitle: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    displayGithubProxyLabel(_proxyPrefix),
+                    style: const TextStyle(fontSize: 15, color: Colors.black87, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    _proxyPrefix.isEmpty ? '国内直连较慢时可点右侧切换常用加速节点' : _proxyPrefix,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 12, color: Colors.grey),
+                  ),
+                ],
+              ),
+              trailing: TextButton(
+                onPressed: _downloading ? null : _openProxyPicker,
+                child: const Text('更换'),
               ),
             ),
           ),
@@ -451,12 +541,20 @@ class _AppUpdatePageState extends State<AppUpdatePage> with WidgetsBindingObserv
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           TextButton.icon(
-                            onPressed: () => _copyUrl(latest.apkUrl),
+                            onPressed: () {
+                              final url = applyGithubProxy(latest.apkUrl, _proxyPrefix);
+                              _copyUrl(
+                                url,
+                                tip: _proxyPrefix.isNotEmpty
+                                    ? '已复制代理加速下载链接，可粘贴到浏览器下载'
+                                    : '下载链接已复制，可粘贴到手机浏览器下载',
+                              );
+                            },
                             icon: const Icon(Icons.link, size: 16),
-                            label: const Text('复制下载链接', style: TextStyle(fontSize: 12)),
+                            label: Text(_proxyPrefix.isNotEmpty ? '复制代理下载链接' : '复制下载链接', style: const TextStyle(fontSize: 12)),
                           ),
                           TextButton.icon(
-                            onPressed: () => _copyUrl(latest.downloadPageUrl),
+                            onPressed: () => _copyUrl(latest.downloadPageUrl, tip: '发布页链接已复制'),
                             icon: const Icon(Icons.open_in_new, size: 16),
                             label: const Text('复制发布页链接', style: TextStyle(fontSize: 12)),
                           ),
@@ -476,8 +574,8 @@ class _AppUpdatePageState extends State<AppUpdatePage> with WidgetsBindingObserv
             child: const Text(
               '升级说明：\n'
               '· 升级包来源：GitHub 官方仓库 Release（android-v*），下载后自动做 SHA-256 完整性校验与签名预检。\n'
-              '· 从固定签名版本起，每次 GitHub Actions 发布都使用同一把签名密钥，后续版本可直接在 App 内下载并覆盖安装。\n'
-              '· 若国内直连 GitHub 下载较慢，可点「复制下载链接」用浏览器或代理下载。',
+              '· 若国内直连 GitHub 较慢或超时，可在上方「下载代理线路」选择常用公共加速节点、一键测速或填写自定义代理地址。\n'
+              '· 无论走直连还是代理下载，安装前都会严格校验 SHA-256 摘要与签名证书，防止安装包被篡改。',
               style: TextStyle(fontSize: 12, color: Colors.black54, height: 1.5),
             ),
           ),
@@ -540,6 +638,279 @@ class _AppUpdatePageState extends State<AppUpdatePage> with WidgetsBindingObserv
             Text('已导出到：$_exportedLocation\n请卸载后到「文件管理 → 下载」点击安装。',
                 style: const TextStyle(fontSize: 12, color: Color(0xFF065F46), height: 1.4)),
         ],
+      ),
+    );
+  }
+}
+
+class _ProxySelection {
+  final String prefix;
+  final bool isCustom;
+
+  const _ProxySelection({required this.prefix, required this.isCustom});
+}
+
+class _ProxyPickerSheet extends StatefulWidget {
+  final UpdateService service;
+  final String currentPrefix;
+  final String initialCustomProxy;
+  final String? probeTargetUrl;
+  final Map<String, ProxyTestResult> initialResults;
+  final void Function(Map<String, ProxyTestResult> results) onResultsUpdated;
+
+  const _ProxyPickerSheet({
+    required this.service,
+    required this.currentPrefix,
+    required this.initialCustomProxy,
+    required this.probeTargetUrl,
+    required this.initialResults,
+    required this.onResultsUpdated,
+  });
+
+  @override
+  State<_ProxyPickerSheet> createState() => _ProxyPickerSheetState();
+}
+
+class _ProxyPickerSheetState extends State<_ProxyPickerSheet> {
+  late final TextEditingController _customCtrl;
+  late Map<String, ProxyTestResult> _results;
+  bool _testing = false;
+  String _customError = '';
+
+  @override
+  void initState() {
+    super.initState();
+    final isCurrentCustom =
+        widget.currentPrefix.isNotEmpty && findGithubProxyOptionByPrefix(widget.currentPrefix) == null;
+    final initialText = isCurrentCustom ? widget.currentPrefix : widget.initialCustomProxy;
+    _customCtrl = TextEditingController(text: initialText);
+    _results = Map<String, ProxyTestResult>.from(widget.initialResults);
+  }
+
+  @override
+  void dispose() {
+    _customCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _runSpeedTest() async {
+    if (_testing) return;
+    setState(() => _testing = true);
+
+    final candidates = <String>[for (final opt in kDefaultGithubProxies) opt.prefix];
+    final customNorm = normalizeGithubProxyPrefix(_customCtrl.text);
+    if (customNorm != null && customNorm.isNotEmpty && !candidates.contains(customNorm)) {
+      candidates.add(customNorm);
+    }
+
+    final entries = await Future.wait(
+      candidates.map((prefix) async {
+        final res = await widget.service.testProxy(prefix, targetUrl: widget.probeTargetUrl);
+        return MapEntry(prefix, res);
+      }),
+    );
+    if (!mounted) return;
+    final updated = Map<String, ProxyTestResult>.from(_results);
+    for (final e in entries) {
+      updated[e.key] = e.value;
+    }
+    setState(() {
+      _results = updated;
+      _testing = false;
+    });
+    widget.onResultsUpdated(updated);
+  }
+
+  void _applyCustom() {
+    final norm = normalizeGithubProxyPrefix(_customCtrl.text);
+    if (norm == null || norm.isEmpty) {
+      setState(() => _customError = '请输入有效的代理地址，例如 https://gh-proxy.com/');
+      return;
+    }
+    Navigator.pop(context, _ProxySelection(prefix: norm, isCustom: true));
+  }
+
+  Widget _buildLatencyBadge(String prefix) {
+    final res = _results[prefix];
+    if (res == null) return const SizedBox.shrink();
+    if (!res.ok) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: const Color(0xFFFEF2F2),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Text(
+          res.error ?? '不可用',
+          style: const TextStyle(fontSize: 11, color: Color(0xFFB91C1C), fontWeight: FontWeight.w500),
+        ),
+      );
+    }
+    final ms = res.latencyMs ?? 0;
+    final fast = ms < 800;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: fast ? const Color(0xFFECFDF5) : const Color(0xFFFFFBEB),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Text(
+        '$ms ms',
+        style: TextStyle(
+          fontSize: 11,
+          color: fast ? const Color(0xFF059669) : const Color(0xFFD97706),
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final normCurrent = normalizeGithubProxyPrefix(widget.currentPrefix) ?? '';
+    final isCurrentCustom = normCurrent.isNotEmpty && findGithubProxyOptionByPrefix(normCurrent) == null;
+    final maxHeight = MediaQuery.of(context).size.height * 0.82;
+
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxHeight),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(height: 10),
+              Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFD1D5DB),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+                child: Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        '选择下载代理线路',
+                        style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: _testing ? null : _runSpeedTest,
+                      icon: _testing
+                          ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.network_check_rounded, size: 18),
+                      label: Text(_testing ? '测速中…' : '一键测速'),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  children: [
+                    for (final opt in kDefaultGithubProxies)
+                      ListTile(
+                        selected: opt.prefix.toLowerCase() == normCurrent.toLowerCase(),
+                        selectedTileColor: const Color(0xFFEFF6FF),
+                        leading: Icon(
+                          opt.prefix.toLowerCase() == normCurrent.toLowerCase()
+                              ? Icons.radio_button_checked
+                              : Icons.radio_button_unchecked,
+                          color: opt.prefix.toLowerCase() == normCurrent.toLowerCase()
+                              ? const Color(0xFF2974FF)
+                              : Colors.grey,
+                        ),
+                        title: Text(
+                          opt.name,
+                          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: Text(
+                          opt.isDirect ? opt.description : '${opt.description} · ${opt.prefix}',
+                          style: const TextStyle(fontSize: 12, color: Colors.black54),
+                        ),
+                        trailing: _buildLatencyBadge(opt.prefix),
+                        onTap: () => Navigator.pop(
+                          context,
+                          _ProxySelection(prefix: opt.prefix, isCustom: false),
+                        ),
+                      ),
+                    const Divider(height: 20),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Text(
+                                '自定义代理地址',
+                                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                              ),
+                              const SizedBox(width: 8),
+                              if (isCurrentCustom)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFE8F0FE),
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                  child: const Text(
+                                    '当前使用',
+                                    style: TextStyle(fontSize: 11, color: Color(0xFF2974FF), fontWeight: FontWeight.w600),
+                                  ),
+                                ),
+                              const Spacer(),
+                              if (normalizeGithubProxyPrefix(_customCtrl.text) != null &&
+                                  normalizeGithubProxyPrefix(_customCtrl.text)!.isNotEmpty)
+                                _buildLatencyBadge(normalizeGithubProxyPrefix(_customCtrl.text)!),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          TextField(
+                            controller: _customCtrl,
+                            keyboardType: TextInputType.url,
+                            decoration: InputDecoration(
+                              hintText: '例如 https://your-proxy.example.com/',
+                              errorText: _customError.isNotEmpty ? _customError : null,
+                              isDense: true,
+                              border: const OutlineInputBorder(),
+                            ),
+                            onChanged: (_) {
+                              if (_customError.isNotEmpty) {
+                                setState(() => _customError = '');
+                              }
+                            },
+                            onSubmitted: (_) => _applyCustom(),
+                          ),
+                          const SizedBox(height: 8),
+                          SizedBox(
+                            width: double.infinity,
+                            child: FilledButton(
+                              style: FilledButton.styleFrom(backgroundColor: const Color(0xFF2974FF)),
+                              onPressed: _applyCustom,
+                              child: const Text('使用自定义代理地址'),
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          const Text(
+                            '提示：公共代理节点由第三方维护，可用性可能波动；下载完成后仍会执行 SHA-256 与签名校验，确保安全。',
+                            style: TextStyle(fontSize: 11, color: Colors.black45, height: 1.4),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

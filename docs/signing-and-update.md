@@ -71,6 +71,14 @@ App（启动 4 秒后静默检查 / 「我的 → 版本更新」手动检查）
 | 升级页面（进度条/权限引导/签名迁移引导） | `mobile_app/lib/pages/update_page.dart` |
 | 启动自动静默检查（12 小时节流） | `mobile_app/lib/widgets/update_prompt.dart` |
 
+### 下载代理线路选择（国内加速）
+- 「我的 → 版本更新」页面顶部新增**下载代理线路**卡片，支持：
+  - **直连 GitHub**（默认）及 7 个常见公共 GitHub 加速节点（`gh-proxy.com`、`ghfast.top`、`hk.gh-proxy.com`、`ghproxy.net`、`gh.llkk.cc`、`gh.ddlc.top`、`v6.gh-proxy.com`）；
+  - **自定义代理地址**（自动规范化补全 `https://` 与末尾 `/` 并校验格式）；
+  - **一键测速**：并发探测各线路延迟与可用性；
+  - **持久化生效**：所选代理保存在本地 `SharedPreferences`，自动应用于版本检查回退、`update.json` 拉取、APK 下载以及「复制代理下载链接」。
+- **安全兜底**：无论走直连还是第三方代理下载，APK 下载完成后仍强制执行 `SHA-256` 完整性校验与原生包名/签名预检，代理异常返回错误页或被篡改时会立即拦截并提示切换线路。
+
 ### 后续发新版本操作步骤
 1. 改代码并更新 `pubspec.yaml` 的 `version: X.Y.Z+N`（`N` 必须大于上一版，例如 `1.3.0+4` → `1.4.0+5`）；
 2. 提交并推送到 `main`；

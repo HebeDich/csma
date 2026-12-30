@@ -6,6 +6,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../config/settings.dart';
 import 'update_logic.dart';
 
 class UpdateServiceException implements Exception {
@@ -33,18 +34,35 @@ class InstalledAppInfo {
       versionCode > 0 ? 'v$versionName ($versionCode)' : 'v$versionName';
 }
 
+/// 代理节点可用性/延迟测试结果。
+class ProxyTestResult {
+  final bool ok;
+  final int? latencyMs;
+  final int? statusCode;
+  final String? error;
+
+  const ProxyTestResult({
+    required this.ok,
+    this.latencyMs,
+    this.statusCode,
+    this.error,
+  });
+}
+
 /// 检查结果。
 class UpdateCheckResult {
   final InstalledAppInfo current;
   final UpdateInfo? latest;
   final bool updateAvailable;
   final String source;
+  final String proxyPrefix;
 
   const UpdateCheckResult({
     required this.current,
     required this.latest,
     required this.updateAvailable,
     required this.source,
+    this.proxyPrefix = '',
   });
 }
 
@@ -104,12 +122,38 @@ class UpdateService {
 
   bool get isAndroid => Platform.isAndroid;
 
+  Future<String> getProxyPrefix() async {
+    final raw = await Settings.getUpdateProxyPrefix();
+    return normalizeGithubProxyPrefix(raw) ?? '';
+  }
+
+  Future<void> setProxyPrefix(String prefix) async {
+    final norm = normalizeGithubProxyPrefix(prefix);
+    if (norm == null) {
+      throw UpdateServiceException('代理地址格式无效，请输入 http:// 或 https:// 开头的域名地址');
+    }
+    await Settings.setUpdateProxyPrefix(norm);
+  }
+
+  Future<String> getCustomProxy() async {
+    final raw = await Settings.getUpdateCustomProxy();
+    return normalizeGithubProxyPrefix(raw) ?? '';
+  }
+
+  Future<void> setCustomProxy(String prefix) async {
+    final norm = normalizeGithubProxyPrefix(prefix);
+    if (norm == null) {
+      throw UpdateServiceException('自定义代理地址格式无效，请输入 http:// 或 https:// 开头的域名地址');
+    }
+    await Settings.setUpdateCustomProxy(norm);
+  }
+
   Future<InstalledAppInfo> getInstalledInfo() async {
     if (!Platform.isAndroid) {
       return const InstalledAppInfo(
         packageName: kExpectedAndroidPackage,
-        versionName: '1.3.1',
-        versionCode: 5,
+        versionName: '1.3.2',
+        versionCode: 6,
         certSha256: '',
       );
     }
@@ -125,8 +169,8 @@ class UpdateService {
     } on PlatformException {
       return const InstalledAppInfo(
         packageName: kExpectedAndroidPackage,
-        versionName: '1.3.1',
-        versionCode: 5,
+        versionName: '1.3.2',
+        versionCode: 6,
         certSha256: '',
       );
     }
@@ -139,24 +183,36 @@ class UpdateService {
 
   /// 检查更新：
   ///   首选 GitHub Releases API（筛选 android-v* 标签）；若被 API 限流/超时（国内手机网络常见），
-  ///   自动回退抓取 `releases/latest` 的 302 Location（普通网页请求，不占 API 配额）。
-  Future<UpdateCheckResult> checkForUpdate({bool includePrerelease = false}) async {
+  ///   自动回退抓取 `releases/latest` 的 302 Location（支持走用户所选代理，且代理失败时再兜底直连）。
+  Future<UpdateCheckResult> checkForUpdate({
+    bool includePrerelease = false,
+    String? proxyPrefix,
+  }) async {
+    final effectiveProxy = normalizeGithubProxyPrefix(proxyPrefix ?? await getProxyPrefix()) ?? '';
     final current = await getInstalledInfo();
     UpdateInfo? info;
     String source = 'github_api';
 
     try {
-      info = await _fetchLatestViaApi(includePrerelease: includePrerelease);
+      info = await _fetchLatestViaApi(
+        includePrerelease: includePrerelease,
+        proxyPrefix: effectiveProxy,
+      );
     } on Exception {
       info = null;
     }
 
+    if (info == null && effectiveProxy.isNotEmpty) {
+      source = 'github_proxy_redirect';
+      info = await _fetchLatestViaRedirect(proxyPrefix: effectiveProxy);
+    }
+
     if (info == null) {
       source = 'github_web_redirect';
-      info = await _fetchLatestViaRedirect();
+      info = await _fetchLatestViaRedirect(proxyPrefix: '');
     }
     if (info == null) {
-      throw UpdateServiceException('暂时无法获取最新版本信息，请检查网络后重试');
+      throw UpdateServiceException('暂时无法获取最新版本信息，请检查网络或在页面上方切换下载代理线路后重试');
     }
 
     final latest = info;
@@ -171,10 +227,14 @@ class UpdateService {
       latest: latest,
       updateAvailable: available,
       source: source,
+      proxyPrefix: effectiveProxy,
     );
   }
 
-  Future<UpdateInfo?> _fetchLatestViaApi({required bool includePrerelease}) async {
+  Future<UpdateInfo?> _fetchLatestViaApi({
+    required bool includePrerelease,
+    required String proxyPrefix,
+  }) async {
     final dio = _newDio();
     final resp = await dio.get<List<dynamic>>(
       'https://api.github.com/repos/$kUpdateGithubRepo/releases',
@@ -186,31 +246,42 @@ class UpdateService {
     if (picked == null) return null;
     var info = parseGithubReleaseMap(picked);
     if (info == null) return null;
-    info = await _enrichWithManifest(info);
+    info = await _enrichWithManifest(info, proxyPrefix: proxyPrefix);
     return info;
   }
 
-  Future<UpdateInfo?> _fetchLatestViaRedirect() async {
-    final dio = _newDio();
-    final resp = await dio.get<dynamic>(
-      'https://github.com/$kUpdateGithubRepo/releases/latest',
-      options: Options(
-        followRedirects: false,
-        validateStatus: (code) => code != null && code >= 200 && code < 400,
-        responseType: ResponseType.plain,
-      ),
-    );
-    final location = resp.headers.value(HttpHeaders.locationHeader) ?? '';
-    final tag = extractAndroidTag(location);
-    if (tag.isEmpty) {
-      // 万一最新 Release 页面直接返回 200（github.com/<owner>/<repo>/releases/tag/...），
-      // 则尝试请求最终响应 URL 兜底。
-      final finalUrl = resp.realUri.toString();
-      final tag2 = extractAndroidTag(finalUrl);
-      if (tag2.isEmpty) return null;
-      return _enrichWithManifest(_makeTagInfo(tag2));
+  Future<UpdateInfo?> _fetchLatestViaRedirect({required String proxyPrefix}) async {
+    try {
+      final dio = _newDio();
+      final targetUrl = applyGithubProxy(
+        'https://github.com/$kUpdateGithubRepo/releases/latest',
+        proxyPrefix,
+      );
+      final resp = await dio.get<dynamic>(
+        targetUrl,
+        options: Options(
+          followRedirects: false,
+          validateStatus: (code) => code != null && code >= 200 && code < 400,
+          responseType: ResponseType.plain,
+        ),
+      );
+      final location = resp.headers.value(HttpHeaders.locationHeader) ?? '';
+      var tag = extractAndroidTag(location);
+      if (tag.isEmpty) {
+        tag = extractAndroidTag(resp.realUri.toString());
+      }
+      if (tag.isEmpty && resp.data is String) {
+        // 部分公共代理会在服务端代追 302 并直接返回 HTML，从正文兜底提取 tag
+        final m = RegExp(r'releases/tag/(android-v\d+\.\d+[^"\x27\s<>?#]*)').firstMatch(resp.data as String);
+        if (m != null) {
+          tag = extractAndroidTag(m.group(1) ?? '');
+        }
+      }
+      if (tag.isEmpty) return null;
+      return _enrichWithManifest(_makeTagInfo(tag), proxyPrefix: proxyPrefix);
+    } on Exception {
+      return null;
     }
-    return _enrichWithManifest(_makeTagInfo(tag));
   }
 
   UpdateInfo _makeTagInfo(String tag) {
@@ -227,32 +298,91 @@ class UpdateService {
     );
   }
 
-  Future<UpdateInfo> _enrichWithManifest(UpdateInfo base) async {
+  Future<UpdateInfo> _enrichWithManifest(UpdateInfo base, {required String proxyPrefix}) async {
+    final urls = <String>[
+      applyGithubProxy(base.updateJsonUrl, proxyPrefix),
+      if (proxyPrefix.isNotEmpty) base.updateJsonUrl,
+    ];
+    for (final url in urls) {
+      try {
+        final dio = _newDio();
+        final resp = await dio.get<dynamic>(
+          url,
+          options: Options(responseType: ResponseType.plain),
+        );
+        final data = resp.data;
+        if (data == null) continue;
+        final m = _jsonMap(data);
+        return mergeUpdateManifest(base, m);
+      } on Exception {
+        continue;
+      }
+    }
+    // update.json 缺失（例如旧版本 Release）或网络失败时退回按 tag 解析的信息
+    return base;
+  }
+
+  /// 测试某条代理线路（或直连）的连通性与延迟。
+  Future<ProxyTestResult> testProxy(String proxyPrefix, {String? targetUrl}) async {
+    final norm = normalizeGithubProxyPrefix(proxyPrefix);
+    if (norm == null) {
+      return const ProxyTestResult(ok: false, error: '代理地址格式无效');
+    }
+    final probeBase = (targetUrl != null && targetUrl.trim().isNotEmpty)
+        ? targetUrl.trim()
+        : 'https://github.com/$kUpdateGithubRepo/releases/latest';
+    final url = applyGithubProxy(probeBase, norm);
+    final dio = Dio(BaseOptions(
+      connectTimeout: const Duration(seconds: 6),
+      receiveTimeout: const Duration(seconds: 6),
+      headers: const {'User-Agent': 'csma-android-updater'},
+    ));
+    final sw = Stopwatch()..start();
     try {
-      final dio = _newDio();
       final resp = await dio.get<dynamic>(
-        base.updateJsonUrl,
-        options: Options(responseType: ResponseType.plain),
+        url,
+        options: Options(
+          followRedirects: targetUrl != null && targetUrl.trim().isNotEmpty,
+          validateStatus: (code) => code != null && code >= 200 && code < 400,
+          responseType: ResponseType.plain,
+        ),
       );
-      final data = resp.data;
-      if (data == null) return base;
-      final m = _jsonMap(data);
-      return mergeUpdateManifest(base, m);
+      sw.stop();
+      return ProxyTestResult(
+        ok: true,
+        latencyMs: sw.elapsedMilliseconds,
+        statusCode: resp.statusCode,
+      );
+    } on DioException catch (e) {
+      sw.stop();
+      final code = e.response?.statusCode;
+      if (e.type == DioExceptionType.connectionTimeout || e.type == DioExceptionType.receiveTimeout) {
+        return const ProxyTestResult(ok: false, error: '超时');
+      }
+      return ProxyTestResult(
+        ok: false,
+        statusCode: code,
+        error: code != null ? 'HTTP $code' : '不可达',
+      );
     } on Exception {
-      // update.json 缺失（例如旧版本 Release）时退回按 tag 解析的信息
-      return base;
+      sw.stop();
+      return const ProxyTestResult(ok: false, error: '连接失败');
     }
   }
 
   /// 下载 APK 到应用缓存目录，完成后流式计算 SHA-256 并用原生解析 APK 预检签名。
   Future<VerifiedApk> downloadAndVerify(
     UpdateInfo info, {
+    String? proxyPrefix,
     CancelToken? cancelToken,
     void Function(int received, int total)? onProgress,
   }) async {
     if (!Platform.isAndroid) {
       throw UpdateServiceException('在线安装 APK 仅支持 Android 客户端');
     }
+    final effectiveProxy = normalizeGithubProxyPrefix(proxyPrefix ?? await getProxyPrefix()) ?? '';
+    final downloadUrl = applyGithubProxy(info.apkUrl, effectiveProxy);
+
     final baseDir = await getTemporaryDirectory();
     final dir = Directory('${baseDir.path}/updates');
     if (!dir.existsSync()) dir.createSync(recursive: true);
@@ -269,7 +399,7 @@ class UpdateService {
 
     final dio = _newDio(receiveTimeout: const Duration(minutes: 10));
     await dio.download(
-      info.apkUrl,
+      downloadUrl,
       tmpPath,
       cancelToken: cancelToken,
       options: Options(
@@ -284,7 +414,7 @@ class UpdateService {
     );
 
     if (!tmpFile.existsSync() || tmpFile.lengthSync() == 0) {
-      throw UpdateServiceException('下载文件为空，请重试');
+      throw UpdateServiceException('下载文件为空，请尝试切换其他代理线路后重试');
     }
 
     // SHA-256 完整性校验（有 update.json 提供的摘要时严格比对）
@@ -294,7 +424,10 @@ class UpdateService {
       try {
         tmpFile.deleteSync();
       } catch (_) {}
-      throw UpdateServiceException('安装包 SHA-256 校验失败，文件可能不完整或链接被篡改，请重新下载');
+      final hint = effectiveProxy.isNotEmpty
+          ? '安装包 SHA-256 校验失败，当前代理节点可能返回了异常内容或文件不完整，请切换其他代理线路重试'
+          : '安装包 SHA-256 校验失败，文件可能不完整或链接被篡改，请重新下载';
+      throw UpdateServiceException(hint);
     }
 
     tmpFile.renameSync(apkPath);

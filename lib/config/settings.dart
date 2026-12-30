@@ -147,6 +147,38 @@ class Settings {
     await sp.remove(_msgIndexKey);
   }
 
+  // ===== 在线升级 GitHub 下载代理设置 =====
+  static const _keyUpdateProxyPrefix = 'update_github_proxy_prefix';
+  static const _keyUpdateCustomProxy = 'update_github_custom_proxy';
+
+  static Future<String> getUpdateProxyPrefix() async {
+    return (await _sp).getString(_keyUpdateProxyPrefix) ?? '';
+  }
+
+  static Future<void> setUpdateProxyPrefix(String prefix) async {
+    final sp = await _sp;
+    final trimmed = prefix.trim();
+    if (trimmed.isEmpty) {
+      await sp.remove(_keyUpdateProxyPrefix);
+    } else {
+      await sp.setString(_keyUpdateProxyPrefix, trimmed);
+    }
+  }
+
+  static Future<String> getUpdateCustomProxy() async {
+    return (await _sp).getString(_keyUpdateCustomProxy) ?? '';
+  }
+
+  static Future<void> setUpdateCustomProxy(String prefix) async {
+    final sp = await _sp;
+    final trimmed = prefix.trim();
+    if (trimmed.isEmpty) {
+      await sp.remove(_keyUpdateCustomProxy);
+    } else {
+      await sp.setString(_keyUpdateCustomProxy, trimmed);
+    }
+  }
+
   // ===== Emoji 最近使用持久化（上限 18，对齐 Web 端 emoji.js）=====
   static const _recentEmojisKey = 'emoji_recent_v1';
   static const _maxRecentEmojis = 18;

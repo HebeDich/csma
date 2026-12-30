@@ -112,4 +112,76 @@ void main() {
       expect(merged.apkUrl.contains('github.com'), isTrue);
     });
   });
+
+  group('GitHub 下载代理配置与链接改写', () {
+    test('内置代理预设列表包含直连与常用 HTTPS 加速节点且 ID 唯一', () {
+      expect(kDefaultGithubProxies.isNotEmpty, isTrue);
+      expect(kDefaultGithubProxies.first.isDirect, isTrue);
+      expect(kDefaultGithubProxies.first.prefix, '');
+
+      final ids = <String>{};
+      var proxyCount = 0;
+      for (final opt in kDefaultGithubProxies) {
+        expect(ids.add(opt.id), isTrue);
+        expect(opt.name.isNotEmpty, isTrue);
+        if (!opt.isDirect) {
+          proxyCount++;
+          expect(opt.prefix.startsWith('https://'), isTrue);
+          expect(opt.prefix.endsWith('/'), isTrue);
+          expect(normalizeGithubProxyPrefix(opt.prefix), opt.prefix);
+        }
+      }
+      expect(proxyCount, greaterThanOrEqualTo(5));
+    });
+
+    test('normalizeGithubProxyPrefix 正确清洗合法地址并拦截非法输入', () {
+      expect(normalizeGithubProxyPrefix(''), '');
+      expect(normalizeGithubProxyPrefix('   '), '');
+      expect(normalizeGithubProxyPrefix('https://gh-proxy.com'), 'https://gh-proxy.com/');
+      expect(normalizeGithubProxyPrefix('https://gh-proxy.com///'), 'https://gh-proxy.com/');
+      expect(normalizeGithubProxyPrefix('ghfast.top'), 'https://ghfast.top/');
+      expect(normalizeGithubProxyPrefix('http://127.0.0.1:7890/gh'), 'http://127.0.0.1:7890/gh/');
+      expect(normalizeGithubProxyPrefix('http://localhost:8080'), 'http://localhost:8080/');
+
+      expect(normalizeGithubProxyPrefix('ftp://example.com'), isNull);
+      expect(normalizeGithubProxyPrefix('not a url'), isNull);
+      expect(normalizeGithubProxyPrefix('https://'), isNull);
+      expect(normalizeGithubProxyPrefix('/relative/path'), isNull);
+      expect(normalizeGithubProxyPrefix('https://gh-proxy.com/?a=1'), isNull);
+    });
+
+    test('applyGithubProxy 仅改写 GitHub 域名且避免重复拼接', () {
+      const apkUrl = 'https://github.com/HebeDich/csma/releases/download/android-v1.3.1/app-release.apk';
+      const rawUrl = 'https://raw.githubusercontent.com/HebeDich/csma/main/README.md';
+      const cdnUrl = 'https://cdn.example.com/csma/app-release.apk';
+
+      expect(applyGithubProxy(apkUrl, ''), apkUrl);
+      expect(applyGithubProxy(apkUrl, 'invalid url'), apkUrl);
+      expect(
+        applyGithubProxy(apkUrl, 'https://gh-proxy.com'),
+        'https://gh-proxy.com/$apkUrl',
+      );
+      expect(
+        applyGithubProxy(rawUrl, 'https://ghfast.top/'),
+        'https://ghfast.top/$rawUrl',
+      );
+      // 已拼接过的链接不重复拼接
+      expect(
+        applyGithubProxy('https://gh-proxy.com/$apkUrl', 'https://gh-proxy.com/'),
+        'https://gh-proxy.com/$apkUrl',
+      );
+      // 非 GitHub CDN 链接保持原样
+      expect(applyGithubProxy(cdnUrl, 'https://gh-proxy.com/'), cdnUrl);
+    });
+
+    test('findGithubProxyOptionByPrefix 与 displayGithubProxyLabel 识别直连/预设/自定义', () {
+      expect(findGithubProxyOptionByPrefix('')?.id, kGithubProxyDirectId);
+      expect(findGithubProxyOptionByPrefix('https://gh-proxy.com')?.id, 'gh_proxy_com');
+      expect(findGithubProxyOptionByPrefix('https://my-proxy.example.com/'), isNull);
+
+      expect(displayGithubProxyLabel(''), '直连 GitHub');
+      expect(displayGithubProxyLabel('https://ghfast.top'), 'ghfast.top');
+      expect(displayGithubProxyLabel('https://my-proxy.example.com/gh/'), '自定义（my-proxy.example.com）');
+    });
+  });
 }
