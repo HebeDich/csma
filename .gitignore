@@ -32,6 +32,7 @@ android/**/GeneratedPluginRegistrant.java
 android/key.properties
 android/app/*.jks
 android/app/*.keystore
+*.p12
 *.jks
 *.keystore
 android/app/debug

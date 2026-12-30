@@ -11,6 +11,7 @@ import 'quick_replies_page.dart';
 import 'search_page.dart';
 import 'settings_page.dart';
 import 'stats_page.dart';
+import 'update_page.dart';
 
 class MePage extends StatelessWidget {
   const MePage({super.key});
@@ -80,6 +81,15 @@ class MePage extends StatelessWidget {
                 shape: BoxShape.circle,
                 color: state.wsAlive ? Colors.green : Colors.red,
               ),
+            ),
+          ),
+          _section('应用与升级'),
+          _tile(
+            icon: Icons.system_update_outlined,
+            title: '版本更新与在线升级',
+            subtitle: '自动检查 GitHub 新版本，一键下载、校验并覆盖安装',
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const AppUpdatePage()),
             ),
           ),
           _section('工作台与管理'),

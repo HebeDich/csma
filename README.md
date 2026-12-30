@@ -44,6 +44,9 @@ Web 客服工作台的双端原生 App 复刻。访客发消息直接推送到�
 | WSS 心跳 / 重连 | `lib/api/ws_client.dart` | 文件顶部常量 |
 | 主题色 | `lib/app.dart` | `seedColor` |
 
+## 签名与在线升级
+- 详见 [docs/signing-and-update.md](docs/signing-and-update.md)：固定签名证书 CI 配置、旧随机签名包迁移说明、App 内在线检查升级原理与发版步骤。
+
 ## 已知坑
 - iOS 模拟器**收不到** APNs（Apple 规定，必须真机）
 - 切换服务器后会自动登出（token 跟着服务器走）

@@ -16,6 +16,7 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val CHANNEL_NAME = "com.customservice.app/keep_alive"
+        private const val UPDATE_CHANNEL_NAME = "com.customservice.app/update"
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -111,6 +112,18 @@ class MainActivity : FlutterActivity() {
                     }
 
                     else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, UPDATE_CHANNEL_NAME)
+            .setMethodCallHandler { call, result ->
+                @Suppress("UNCHECKED_CAST")
+                val args = call.arguments as? Map<String, Any>
+                try {
+                    val handled = AppUpdater.handleMethodCall(this, call.method, args)
+                    if (handled != null) result.success(handled) else result.notImplemented()
+                } catch (e: Exception) {
+                    result.error("update_error", e.message ?: "update operation failed", null)
                 }
             }
     }

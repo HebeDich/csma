@@ -5,6 +5,7 @@ import '../app.dart';
 import '../state/app_state.dart';
 import '../state/voice_controller.dart';
 import '../widgets/glass.dart';
+import '../widgets/update_prompt.dart';
 import '../widgets/voice_call_overlay.dart';
 import 'chat_page.dart';
 import 'conversations_page.dart';
@@ -63,6 +64,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _onVoiceStateChanged();
 
       _initNotificationsAndKeepAlive();
+      Future.delayed(const Duration(seconds: 4), () {
+        if (mounted) maybeAutoCheckUpdate(context);
+      });
     });
   }
 

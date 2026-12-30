@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- 网络权限：访问后端 HTTP/WSS 必须 -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- 在线升级安装 APK 权限（Android 8+ 用户按提示授权一次） -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <!-- 语音通话：flutter_webrtc 需要 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
@@ -50,6 +52,15 @@
                 <data android:scheme="maihaocs" />
             </intent-filter>
         </activity>
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.updatefileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/update_file_paths" />
+        </provider>
         <service
             android:name=".KeepAliveService"
             android:enabled="true"

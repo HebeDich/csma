@@ -16,6 +16,7 @@ val storeFileProp = keystoreProperties.getProperty("storeFile")?.trim().orEmpty(
 val storePasswordProp = keystoreProperties.getProperty("storePassword")?.trim().orEmpty()
 val keyAliasProp = keystoreProperties.getProperty("keyAlias")?.trim().orEmpty()
 val keyPasswordProp = keystoreProperties.getProperty("keyPassword")?.trim().orEmpty()
+val storeTypeProp = keystoreProperties.getProperty("storeType")?.trim().orEmpty()
 val hasReleaseKeystore =
     keystorePropertiesFile.exists() &&
         storeFileProp.isNotEmpty() &&
@@ -23,6 +24,12 @@ val hasReleaseKeystore =
         keyAliasProp.isNotEmpty() &&
         keyPasswordProp.isNotEmpty() &&
         file(storeFileProp).exists()
+val resolvedStoreType = when {
+    storeTypeProp.isNotEmpty() -> storeTypeProp
+    storeFileProp.endsWith(".p12", ignoreCase = true) ||
+        storeFileProp.endsWith(".pfx", ignoreCase = true) -> "PKCS12"
+    else -> "JKS"
+}
 
 android {
     namespace = "com.customservice.custom_service_app"
@@ -50,6 +57,7 @@ android {
         if (hasReleaseKeystore) {
             create("release") {
                 storeFile = file(storeFileProp)
+                storeType = resolvedStoreType
                 storePassword = storePasswordProp
                 keyAlias = keyAliasProp
                 keyPassword = keyPasswordProp
@@ -76,6 +84,7 @@ kotlin {
 }
 
 dependencies {
+    implementation("androidx.core:core:1.13.1")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 }
 
