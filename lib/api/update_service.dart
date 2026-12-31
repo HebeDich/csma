@@ -152,8 +152,8 @@ class UpdateService {
     if (!Platform.isAndroid) {
       return const InstalledAppInfo(
         packageName: kExpectedAndroidPackage,
-        versionName: '1.3.2',
-        versionCode: 6,
+        versionName: '1.3.3',
+        versionCode: 7,
         certSha256: '',
       );
     }
@@ -169,8 +169,8 @@ class UpdateService {
     } on PlatformException {
       return const InstalledAppInfo(
         packageName: kExpectedAndroidPackage,
-        versionName: '1.3.2',
-        versionCode: 6,
+        versionName: '1.3.3',
+        versionCode: 7,
         certSha256: '',
       );
     }

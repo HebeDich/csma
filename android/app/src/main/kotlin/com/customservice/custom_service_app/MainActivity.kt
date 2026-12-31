@@ -19,8 +19,13 @@ class MainActivity : FlutterActivity() {
         private const val UPDATE_CHANNEL_NAME = "com.customservice.app/update"
     }
 
+    private lateinit var notifySoundPlayer: NotifySoundPlayer
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        notifySoundPlayer = NotifySoundPlayer(this)
+        notifySoundPlayer.register(flutterEngine)
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL_NAME)
             .setMethodCallHandler { call, result ->
@@ -126,6 +131,13 @@ class MainActivity : FlutterActivity() {
                     result.error("update_error", e.message ?: "update operation failed", null)
                 }
             }
+    }
+
+    override fun onDestroy() {
+        if (::notifySoundPlayer.isInitialized) {
+            notifySoundPlayer.dispose()
+        }
+        super.onDestroy()
     }
 
     @SuppressLint("BatteryLife")

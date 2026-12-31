@@ -265,6 +265,32 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  Future<void> _preview(String value) async {
+    final messenger = ScaffoldMessenger.of(context);
+    if (value.isEmpty || value == 'none') {
+      messenger.showSnackBar(const SnackBar(
+        content: Text('当前选择为「静音」，不会播放声音'),
+        duration: Duration(seconds: 2),
+      ));
+      return;
+    }
+    final ok = await playSound(value, preview: true);
+    if (!mounted) return;
+    if (!ok) {
+      messenger.showSnackBar(const SnackBar(
+        content: Text('试听播放失败，请检查系统声音设置后重试'),
+      ));
+      return;
+    }
+    final vol = await getMediaVolume();
+    if (!mounted) return;
+    if (vol != null && vol <= 0) {
+      messenger.showSnackBar(const SnackBar(
+        content: Text('当前媒体音量为 0，请按音量+键调大后重试'),
+      ));
+    }
+  }
+
   Widget _pushSoundTile({
     required String title,
     required String hint,
@@ -345,7 +371,7 @@ class _SettingsPageState extends State<SettingsPage> {
               TextButton.icon(
                 icon: const Icon(Icons.play_arrow, size: 18),
                 label: const Text('试听'),
-                onPressed: () => playSound(value),
+                onPressed: () => _preview(value),
               ),
             ],
           ),

@@ -1,7 +1,7 @@
 name: custom_service_app
 description: Custom Service 客服工作台 - Flutter 双端 App (iOS + Android)
 publish_to: 'none'
-version: 1.3.2+6
+version: 1.3.3+7
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -23,9 +23,8 @@ dependencies:
   shared_preferences: ^2.5.6
   # 时间格式化
   intl: ^0.19.0
-  # 音频：播放程序合成的 WAV 字节流（无外部文件，跟 Web 端 11 种音色一致）
-  # 6.x：修复了 iOS 17+ 的 BytesSource 兼容问题，5.2.1 在 iOS 26 上 silent fail
-  audioplayers: ^6.8.1
+  # 提示音 / 来电铃声已改为原生系统播放器（Android MediaPlayer / iOS AVAudioPlayer，见 lib/api/sound.dart），
+  # 不再依赖 audioplayers（其 Android MediaPlayer start/reset bug 与 iOS 6.4+ setSourceUrl continuation bug 会导致静默无声）。
   # WebRTC：双端语音通话（visitor 拨号、agent/App 接听）
   # 大依赖 ~50MB iOS framework，但只在通话时占用麦克风+音频
   flutter_webrtc: ^1.8.0
